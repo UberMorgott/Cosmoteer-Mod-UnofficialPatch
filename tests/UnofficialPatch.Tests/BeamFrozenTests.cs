@@ -152,6 +152,11 @@ public sealed class BeamFrozenTests
         string oracle = Run(BeamFrozen.QueryMode.Oracle, 0, 0, out Counts o);
         string parallel = Run(BeamFrozen.QueryMode.Workers, workers, seed, out Counts p);
         Assert.Equal(oracle, parallel);
+        Assert.Equal(0, o.WorkerReady);
+        Assert.Equal(o.Emits, o.WorkerReady + o.Serial);
+        Assert.Equal(o.Emits, p.Emits);
+        Assert.Equal(p.Emits, p.WorkerReady + p.Serial);
+        Assert.Equal(0, p.ExceptionStops);
         Assert.True(p.WorkerReady > 0, "workers computed nothing");
         Assert.True(p.Serial > 0 && p.Serial < o.Serial, $"serial {p.Serial} oracle {o.Serial}");
         Assert.True(o.Attenuations > 0 && o.Discarded > 0 && o.Dropped > 0, $"att {o.Attenuations} discarded {o.Discarded} dropped {o.Dropped}");
@@ -324,16 +329,19 @@ public sealed class BeamFrozenTests
 
     // --- Transcript ----------------------------------------------------------------------------------------------------
 
-    internal readonly record struct Counts(long WorkerReady, long Serial, long Attenuations, long Discarded, long Dropped);
+    internal readonly record struct Counts(long Emits, long WorkerReady, long Serial, long Attenuations, long Discarded, long Dropped, long ExceptionStops);
+
+    private static long ExceptionStopCount() =>
+        BeamFrozen.Stats.Stops.Where(kv => kv.Key.StartsWith("exception ", StringComparison.Ordinal)).Sum(kv => kv.Value);
 
     private static string Run(BeamFrozen.QueryMode mode, int workers, int seed, out Counts counts)
     {
         using var w = new FrozenWorld();
-        long ready = BeamFrozen.Stats.WorkerReady, serial = BeamFrozen.Stats.Serial, att = BeamFrozen.Stats.Attenuations,
-            disc = BeamFrozen.Stats.DiscardedAttenuations, drop = BeamFrozen.Stats.DroppedTargets;
+        long emits = BeamFrozen.Stats.Emits, ready = BeamFrozen.Stats.WorkerReady, serial = BeamFrozen.Stats.Serial, att = BeamFrozen.Stats.Attenuations,
+            disc = BeamFrozen.Stats.DiscardedAttenuations, drop = BeamFrozen.Stats.DroppedTargets, exc = ExceptionStopCount();
         string log = w.RunTick(mode, workers, seed);
-        counts = new Counts(BeamFrozen.Stats.WorkerReady - ready, BeamFrozen.Stats.Serial - serial, BeamFrozen.Stats.Attenuations - att,
-            BeamFrozen.Stats.DiscardedAttenuations - disc, BeamFrozen.Stats.DroppedTargets - drop);
+        counts = new Counts(BeamFrozen.Stats.Emits - emits, BeamFrozen.Stats.WorkerReady - ready, BeamFrozen.Stats.Serial - serial, BeamFrozen.Stats.Attenuations - att,
+            BeamFrozen.Stats.DiscardedAttenuations - disc, BeamFrozen.Stats.DroppedTargets - drop, ExceptionStopCount() - exc);
         return log;
     }
 

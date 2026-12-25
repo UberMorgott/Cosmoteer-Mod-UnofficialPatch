@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Numerics;
 using System.Reflection;
 using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
@@ -22,7 +23,7 @@ namespace UnofficialPatch;
 /// (Map WRITE_DISCARD + copy of <c>_size</c> elements) whenever any quad changed, and every quad removal marks the
 /// whole array dirty through a zero-length <c>CopyTo</c>. Ship atlas lists (the only Dynamic AtlasQuadManager lists)
 /// are created with <see cref="AtlasRangeArray"/> instead: a DEFAULT buffer that keeps unchanged bytes, updated with
-/// UpdateSubresource for at most <see cref="AtlasDirtySpans.MaxSpans"/> coalesced dirty spans. Removing the last quad
+/// UpdateSubresource for at most <see cref="AtlasDirtyBitmap.MaxSpans"/> coalesced dirty block spans. Removing the last quad
 /// of a list only shrinks the list count (its bytes are not drawn and nothing is copied). Render-only; no sim effect.
 /// Off: <c>UNOFFICIAL_PATCH_ATLAS_RANGE_UPLOAD=0</c>. A changed WDX/HalflingCore contract rolls back every patch; a foreign
 /// Harmony owner on a dependency keeps new lists and removals native (checked every frame with the other features).
@@ -208,62 +209,180 @@ internal static class AtlasRangeUpload
 }
 
 /// <summary>
-/// Sorted, disjoint, non-adjacent half-open element spans, at most <see cref="MaxSpans"/>; an extra span merges the two
-/// spans with the smallest gap, so uploads never exceed MaxSpans calls per array. Not thread-safe (caller locks).
+/// Compact dirty-block bitmap (<see cref="BlockSize"/>-quad blocks) that emits sorted, disjoint half-open element
+/// spans with clean gaps of at most <see cref="MaxGapBlocks"/> blocks coalesced, capped at <see cref="MaxSpans"/>
+/// spans by merging the smallest gap on overflow. Not thread-safe (caller locks).
 /// </summary>
-internal sealed class AtlasDirtySpans
+internal sealed class AtlasDirtyBitmap
 {
-    internal const int MaxSpans = 4;
-    private readonly int[] _lo = new int[MaxSpans + 1], _hi = new int[MaxSpans + 1];
-    internal int Count; // written only here, under the owner's lock
-    internal int Lo(int i) => _lo[i];
-    internal int Hi(int i) => _hi[i];
-    internal void Clear() => Count = 0;
+    internal const int BlockShift = 3;
+    internal const int BlockSize = 1 << BlockShift; // 8 quads = 3,712 bytes
+    internal const int MaxGapBlocks = 4; // coalesce clean gaps <= 32 quads (~14.8 KiB)
+    internal const int MaxSpans = 64;
+
+    private ulong[] _words = [];
+    private int _minWord = int.MaxValue, _maxWord = -1;
+    internal int Dirty; // 0 = clean, 1 = dirty; written under owner's lock, fast-checked with Volatile.Read
+
+    internal void EnsureCapacity(int elementCount)
+    {
+        if (elementCount <= 0) return;
+        int blocks = (elementCount + BlockSize - 1) >> BlockShift;
+        int words = (blocks + 63) >> 6;
+        if (_words.Length < words) Array.Resize(ref _words, words);
+    }
+
+    internal void Clear()
+    {
+        if (Dirty == 0) return;
+        Array.Clear(_words, _minWord, _maxWord - _minWord + 1);
+        _minWord = int.MaxValue;
+        _maxWord = -1;
+        Dirty = 0;
+    }
 
     internal void Add(int lo, int hi)
     {
         if (lo >= hi) return;
-        int n = Count, i = 0;
-        while (i < n && _hi[i] < lo) i++;
-        int j = i;
-        while (j < n && _lo[j] <= hi)
+        if (lo < 0) lo = 0;
+        int firstBlock = lo >> BlockShift;
+        int lastBlock = (hi - 1) >> BlockShift;
+        int firstWord = firstBlock >> 6;
+        int lastWord = lastBlock >> 6;
+        if (lastWord >= _words.Length) Array.Resize(ref _words, lastWord + 1);
+        if (firstWord == lastWord)
         {
-            if (_lo[j] < lo) lo = _lo[j];
-            if (_hi[j] > hi) hi = _hi[j];
-            j++;
+            ulong mask = (~0UL << (firstBlock & 63)) & (~0UL >> (63 - (lastBlock & 63)));
+            _words[firstWord] |= mask;
         }
-        int shift = 1 - (j - i); // spans [i, j) become one span at i
-        if (shift > 0) for (int k = n - 1; k >= j; k--) { _lo[k + 1] = _lo[k]; _hi[k + 1] = _hi[k]; }
-        else if (shift < 0) for (int k = j; k < n; k++) { _lo[k + shift] = _lo[k]; _hi[k + shift] = _hi[k]; }
-        _lo[i] = lo;
-        _hi[i] = hi;
-        n += shift;
-        if (n > MaxSpans)
+        else
         {
-            int best = 0;
-            for (int k = 1; k < n - 1; k++)
-                if (_lo[k + 1] - _hi[k] < _lo[best + 1] - _hi[best]) best = k;
-            _hi[best] = _hi[best + 1];
-            for (int k = best + 1; k < n - 1; k++) { _lo[k] = _lo[k + 1]; _hi[k] = _hi[k + 1]; }
-            n--;
+            _words[firstWord] |= ~0UL << (firstBlock & 63);
+            for (int w = firstWord + 1; w < lastWord; w++) _words[w] = ~0UL;
+            _words[lastWord] |= ~0UL >> (63 - (lastBlock & 63));
         }
-        Count = n;
+        if (firstWord < _minWord) _minWord = firstWord;
+        if (lastWord > _maxWord) _maxWord = lastWord;
+        Dirty = 1;
     }
 
-    internal void AddAll(AtlasDirtySpans other)
+    /// <summary>Replaces this bitmap with <paramref name="other"/> without dropping <see cref="Dirty"/> to 0 when <paramref name="other"/> is dirty.</summary>
+    internal void ReplaceWith(AtlasDirtyBitmap other)
     {
-        for (int k = 0; k < other.Count; k++) Add(other._lo[k], other._hi[k]);
+        if (other.Dirty == 0)
+        {
+            Clear();
+            return;
+        }
+        int oMin = other._minWord, oMax = other._maxWord;
+        if (oMax >= _words.Length) Array.Resize(ref _words, oMax + 1);
+        if (Dirty != 0)
+        {
+            if (_minWord < oMin)
+                Array.Clear(_words, _minWord, Math.Min(_maxWord + 1, oMin) - _minWord);
+            if (_maxWord > oMax)
+            {
+                int tailStart = Math.Max(_minWord, oMax + 1);
+                Array.Clear(_words, tailStart, _maxWord - tailStart + 1);
+            }
+        }
+        Array.Copy(other._words, oMin, _words, oMin, oMax - oMin + 1);
+        _minWord = oMin;
+        _maxWord = oMax;
+        Dirty = 1;
+    }
+
+    /// <summary>
+    /// Collects coalesced half-open element spans clamped to <paramref name="limit"/> into <paramref name="lo"/> and
+    /// <paramref name="hi"/> (each must have length at least <c>MaxSpans + 1</c>). Returns the span count.
+    /// </summary>
+    internal int CollectSpans(int limit, Span<int> lo, Span<int> hi)
+    {
+        if (Dirty == 0 || limit <= 0) return 0;
+        int maxBlock = (limit - 1) >> BlockShift;
+        int limitWord = maxBlock >> 6;
+        int maxWord = Math.Min(_maxWord, limitWord);
+        if (_minWord > maxWord) return 0;
+
+        int count = 0, curLo = -1, curHi = -1;
+        for (int w = _minWord; w <= maxWord; w++)
+        {
+            ulong word = _words[w];
+            if (word == 0) continue;
+            if (w == limitWord)
+            {
+                word &= ~0UL >> (63 - (maxBlock & 63));
+                if (word == 0) break;
+            }
+            int wordBase = w << 6;
+            while (word != 0)
+            {
+                int bit = BitOperations.TrailingZeroCount(word);
+                int runLen = BitOperations.TrailingZeroCount(~(word >> bit));
+                int nextBit = bit + runLen;
+                word = nextBit < 64 ? word & (~0UL << nextBit) : 0UL;
+
+                int bLo = wordBase + bit;
+                int bHi = bLo + runLen;
+                if (curLo < 0)
+                {
+                    curLo = bLo;
+                    curHi = bHi;
+                }
+                else if (bLo - curHi <= MaxGapBlocks)
+                {
+                    curHi = bHi;
+                }
+                else
+                {
+                    Emit(curLo << BlockShift, (int)Math.Min((long)curHi << BlockShift, limit), lo, hi, ref count);
+                    curLo = bLo;
+                    curHi = bHi;
+                }
+            }
+        }
+        if (curLo >= 0) Emit(curLo << BlockShift, (int)Math.Min((long)curHi << BlockShift, limit), lo, hi, ref count);
+        return count;
+    }
+
+    private static void Emit(int elemLo, int elemHi, Span<int> lo, Span<int> hi, ref int count)
+    {
+        if (elemLo >= elemHi) return;
+        lo[count] = elemLo;
+        hi[count] = elemHi;
+        count++;
+        if (count > MaxSpans)
+        {
+            int best = 0;
+            int bestGap = lo[1] - hi[0];
+            for (int k = 1; k < count - 1; k++)
+            {
+                int gap = lo[k + 1] - hi[k];
+                if (gap < bestGap)
+                {
+                    best = k;
+                    bestGap = gap;
+                }
+            }
+            hi[best] = hi[best + 1];
+            for (int k = best + 1; k < count - 1; k++)
+            {
+                lo[k] = lo[k + 1];
+                hi[k] = hi[k + 1];
+            }
+            count--;
+        }
     }
 }
 
 /// <summary>
 /// D3D11 atlas array on a DEFAULT buffer. Same CPU shadow, bounds/dispose/ownership semantics as the native Dynamic
-/// array; dirty state is spans instead of one flag. Every native mutation path is a virtual of this class: indexer set,
-/// GetRef(!readOnly), GetUnsafeTempPointer(false) (CopyTo/CopyFrom; marks every written element) and Resize.
+/// array; dirty state is a block bitmap instead of one flag. Every native mutation path is a virtual of this class:
+/// indexer set, GetRef(!readOnly), GetUnsafeTempPointer(false) (CopyTo/CopyFrom; marks every written element) and Resize.
 /// Threading (game source): frames run on one thread (D3D11Window._DoFrame: update, then draw); quads are written by the
 /// main thread or FastParallel workers joined inside the update, or by a load task on ships not yet drawn, and uploads run
 /// only from Draw. The model is not trusted: one lock covers every element access with its mark, the whole upload
-/// (spans cleared only after success) and resize/dispose, so the shadow and buffer cannot change or be freed mid-copy.
+/// (bitmap cleared only after success) and resize/dispose, so the shadow and buffer cannot change or be freed mid-copy.
 /// GetRef/pointer marks precede the caller's write, so they also stay pending for one more upload. Escaped refs and
 /// pointers otherwise follow the native lifetime/phase rules (valid until the next resize or draw); writes through them
 /// are not synchronized. Lock order everywhere: ContextLock before the array lock; array-lock holders never take ContextLock.
@@ -271,7 +390,7 @@ internal sealed class AtlasDirtySpans
 internal sealed unsafe class AtlasRangeArray : D3D11BaseGraphicsArray<AtlasQuad>
 {
     private readonly D3D11GraphicsManager _gfx;
-    private readonly AtlasDirtySpans _spans = new(), _escaped = new();
+    private readonly AtlasDirtyBitmap _dirty = new(), _escaped = new();
     private AtlasQuad* _data;
     private int _size, _extent, _sync; // _extent: elements ever marked (bytes the GPU copy must hold), <= _size
     private bool _disposed;
@@ -317,6 +436,46 @@ internal sealed unsafe class AtlasRangeArray : D3D11BaseGraphicsArray<AtlasQuad>
 
     public override int Size => _size;
 
+    /// <summary>Updates only the 4 vertex colors of quad <paramref name="index"/> in-place under the array lock (no escaped mark).</summary>
+    internal void SetQuadColor(int index, Color color)
+    {
+        Enter();
+        try
+        {
+            Check(index);
+            AtlasQuad* quad = _data + index;
+            quad->V1.Color = color;
+            quad->V2.Color = color;
+            quad->V3.Color = color;
+            quad->V4.Color = color;
+            Mark(index, index + 1);
+        }
+        finally { Exit(); }
+    }
+
+    /// <summary>
+    /// Atomically verifies deferred animation fields and updates the 4 vertex colors under the array lock.
+    /// Returns <see langword="false"/> if out of bounds, disposed, or deferred fields do not match.
+    /// </summary>
+    internal bool TrySetQuadColor(int index, Color color, float expectedAnimStartTime, float expectedAnimInterval)
+    {
+        Enter();
+        try
+        {
+            if (_disposed || (uint)index >= (uint)_size) return false;
+            AtlasQuad* quad = _data + index;
+            if (!ManagedQuadColorFastPath.MatchesDeferredFields(in *quad, expectedAnimStartTime, expectedAnimInterval))
+                return false;
+            quad->V1.Color = color;
+            quad->V2.Color = color;
+            quad->V3.Color = color;
+            quad->V4.Color = color;
+            Mark(index, index + 1);
+            return true;
+        }
+        finally { Exit(); }
+    }
+
     public override ref AtlasQuad GetRef(int index, bool readOnly = false)
     {
         Enter();
@@ -361,7 +520,7 @@ internal sealed unsafe class AtlasRangeArray : D3D11BaseGraphicsArray<AtlasQuad>
 
     public override void UpdateDirtyData()
     {
-        if (Volatile.Read(ref _spans.Count) == 0) return;
+        if (Volatile.Read(ref _dirty.Dirty) == 0) return;
         // Lock order: ContextLock, then the array lock (native BeginDraw/Draw hold ContextLock first; no array-lock
         // holder ever waits for ContextLock). ContextLock is reentrant for the render thread.
         using (_gfx.ContextLock.EnterScope())
@@ -369,20 +528,20 @@ internal sealed unsafe class AtlasRangeArray : D3D11BaseGraphicsArray<AtlasQuad>
             Enter();
             try
             {
-                if (_disposed || _spans.Count == 0) return;
+                if (_disposed || _dirty.Dirty == 0) return;
                 if (_size > 0 && _vertices != null)
                 {
-                    for (int k = 0; k < _spans.Count; k++)
+                    Span<int> lo = stackalloc int[AtlasDirtyBitmap.MaxSpans + 1];
+                    Span<int> hi = stackalloc int[AtlasDirtyBitmap.MaxSpans + 1];
+                    int count = _dirty.CollectSpans(_size, lo, hi);
+                    for (int k = 0; k < count; k++)
                     {
-                        int lo = _spans.Lo(k), hi = Math.Min(_spans.Hi(k), _size);
-                        if (lo >= hi) continue;
-                        var box = new ResourceRegion(lo * sizeof(AtlasQuad), 0, 0, hi * sizeof(AtlasQuad), 1, 1);
-                        _gfx.Context.UpdateSubresource(_vertices, 0, box, (IntPtr)(_data + lo), 0, 0);
+                        var box = new ResourceRegion(lo[k] * sizeof(AtlasQuad), 0, 0, hi[k] * sizeof(AtlasQuad), 1, 1);
+                        _gfx.Context.UpdateSubresource(_vertices, 0, box, (IntPtr)(_data + lo[k]), 0, 0);
                     }
                 }
                 // Only after every copy succeeded; escaped marks get one more upload (their write may follow this one).
-                _spans.Clear();
-                _spans.AddAll(_escaped);
+                _dirty.ReplaceWith(_escaped);
                 _escaped.Clear();
             }
             finally { Exit(); }
@@ -425,7 +584,7 @@ internal sealed unsafe class AtlasRangeArray : D3D11BaseGraphicsArray<AtlasQuad>
     // Callers hold the lock.
     private void Mark(int lo, int hi)
     {
-        _spans.Add(lo, hi);
+        _dirty.Add(lo, hi);
         if (hi > _extent) _extent = hi;
     }
 
@@ -476,8 +635,10 @@ internal sealed unsafe class AtlasRangeArray : D3D11BaseGraphicsArray<AtlasQuad>
         }
         _size = size;
         _extent = keepData ? Math.Min(_extent, size) : 0;
-        _spans.Clear();
+        _dirty.Clear();
         _escaped.Clear();
-        _spans.Add(0, _extent);
+        _dirty.EnsureCapacity(size);
+        _escaped.EnsureCapacity(size);
+        _dirty.Add(0, _extent);
     }
 }

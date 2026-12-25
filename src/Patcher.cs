@@ -34,6 +34,10 @@ internal static class Patcher
         .. BlueprintToggleUpdates.Patches,
         .. SmoothedActiveSet.Patches,
         .. AtlasRangeUpload.Patches,
+        .. D3D11StateCache.Patches,
+        .. CrewQuadRangeUpload.Patches,
+        .. ManagedQuadColorFastPath.Patches,
+        .. RoofSetupSkip.Patches,
         .. ParallelIdleParking.Patches,
         .. BeamFrozen.Patches,
         .. BeamOwnBodySkip.Patches,
@@ -54,9 +58,16 @@ internal static class Patcher
         .. SoundStopHub.Patches,
         .. SceneBucketRemove.Patches,
         .. PhysicsToiScan.Patches,
+        .. BroadPhaseUnBuffer.Patches,
         .. ZoomSubscribers.Patches,
         .. DestroyingBodySubscribers.Patches,
         .. ConstructionFloodSkip.Patches,
+        .. ContiguityAlloc.Patches,
+        .. SubnetworkQueryIter.Patches,
+        .. WeaponSightsAlloc.Patches,
+        .. PoolLeakFixes.Patches,
+        .. NonSimUpdateAlloc.Patches,
+        .. VanillaBugFixes.Patches,
         .. TickBudget.Patches,
         .. FastParallelStats.Patches,
         (PlayerMoney.Target, typeof(PlayerMoney)),
@@ -65,7 +76,6 @@ internal static class Patcher
         (ForeignJobArrival.Target, typeof(ForeignJobArrival)),
         (InputArrivalTelemetry.Target, typeof(InputArrivalTelemetry)),
         (StallTelemetry.Target, typeof(StallTelemetry)),
-        (ServerGc.Target, typeof(ServerGc)),
         .. ViewDetect.Patches,
     ];
 
@@ -101,6 +111,10 @@ internal static class Patcher
             if (BlueprintToggleUpdates.Requested) _ = BlueprintToggleUpdates.Initialize();
             if (SmoothedActiveSet.Requested) _ = SmoothedActiveSet.Initialize();
             if (AtlasRangeUpload.Requested) _ = AtlasRangeUpload.Initialize();
+            if (D3D11StateCache.Requested) _ = D3D11StateCache.Initialize();
+            if (CrewQuadRangeUpload.Requested) _ = CrewQuadRangeUpload.Initialize();
+            if (ManagedQuadColorFastPath.Requested) _ = ManagedQuadColorFastPath.Initialize();
+            if (RoofSetupSkip.Requested) _ = RoofSetupSkip.Initialize();
             FastParallelStats.ApplyThreads();
             if (ParallelIdleParking.Requested) _ = ParallelIdleParking.Initialize();
             if (BeamFrozen.Requested) _ = BeamFrozen.Initialize();
@@ -134,11 +148,20 @@ internal static class Patcher
         BeamOwnBodySkip.Disable();
         ParallelIdleParking.Disable();
         AtlasRangeUpload.Disable();
+        D3D11StateCache.Disable();
+        CrewQuadRangeUpload.Disable();
+        ManagedQuadColorFastPath.Disable();
+        RoofSetupSkip.Disable();
+        TickBudget.Disable();
         GlowQuantize.Disable();
         SceneBucketRemove.Disable();
+        BroadPhaseUnBuffer.Disable();
         ViewDetect.Disable();
         // Before unpatching: no compile callback may forward a detour that is being removed.
         if (!SharedGenericRetarget.Disable()) Log.Info("Unofficial Patch: shared generic retarget listener could not be removed (inert).");
+        List<MethodBase> sharedOurs = Harmony.GetAllPatchedMethods()
+            .Where(m => SharedGenericRetarget.IsShared(m) && Harmony.GetPatchInfo(m)?.Owners.Contains(HarmonyId) == true)
+            .ToList();
         try
         {
             unpatchAll();
@@ -147,10 +170,28 @@ internal static class Patcher
         {
             Log.Error("unpatch", ex);
         }
+        List<Exception>? restoreErrors = null;
+        foreach (MethodBase target in sharedOurs)
+        {
+            try
+            {
+                _ = SharedGenericRetarget.RestoreIfUnpatched(target);
+            }
+            catch (Exception ex)
+            {
+                Log.Error("unpatch-restore", ex);
+                (restoreErrors ??= []).Add(ex);
+            }
+        }
         if (Harmony.HasAnyPatches(HarmonyId))
         {
             Log.Info("Unofficial Patch ERROR: rollback incomplete, some patches remain; game is NOT vanilla. Remove or update the mod.");
             throw new InvalidOperationException("patches of " + HarmonyId + " still present after UnpatchAll");
+        }
+        if (restoreErrors != null)
+        {
+            Log.Info("Unofficial Patch ERROR: rollback incomplete, shared generic detours could not be restored; game is NOT vanilla. Remove or update the mod.");
+            throw new InvalidOperationException("shared generic detours of " + HarmonyId + " still present after UnpatchAll", new AggregateException(restoreErrors));
         }
     }
 
@@ -170,7 +211,11 @@ internal static class Patcher
     internal static void ApplyRetargetFallback()
     {
         if (!SharedGenericRetarget.Failed) return;
-        Action<MethodBase> unpatch = _unpatchFamilyOverride ?? (target => new Harmony(HarmonyId).Unpatch(target, HarmonyPatchType.All, HarmonyId));
+        Action<MethodBase> unpatch = _unpatchFamilyOverride ?? (target =>
+        {
+            new Harmony(HarmonyId).Unpatch(target, HarmonyPatchType.All, HarmonyId);
+            _ = SharedGenericRetarget.RestoreIfUnpatched(target);
+        });
         List<Exception>? errors = null;
         foreach (MethodBase target in SharedGenericRetarget.TakeFailed())
         {

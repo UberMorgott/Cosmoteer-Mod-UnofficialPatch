@@ -585,7 +585,7 @@ internal static class BeamParallel
     {
         long start = Stopwatch.GetTimestamp();
         Ctx c = Ctx.Current;
-        r.Info.Dispose(); r.Info = default; r.Attenuator = null;
+        r.Info.Dispose(); r.Info = default; r.Attenuator = null; r.Reason = null;
         try
         {
             c.Rec = r; c.Abort = null; c.Frozen = true; c.Serial = true;

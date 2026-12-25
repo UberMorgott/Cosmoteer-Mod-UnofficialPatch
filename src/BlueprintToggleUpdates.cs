@@ -75,6 +75,12 @@ internal static class BlueprintToggleUpdates
         typeof(Ship).GetMethods(BindingFlags.Public | BindingFlags.Static).Single(m => m.Name == nameof(Ship.Load) && m.GetParameters()[0].ParameterType.Name == "OBNode"),
     ];
 
+    /// <summary>Vetted helpers in this mod that write PartStateDictionary storage only inside an already-hooked writer.</summary>
+    internal static readonly MethodBase[] OwnWriters =
+    [
+        Method(typeof(SplitAlloc), nameof(SplitAlloc.CopyPartStates)),
+    ];
+
     internal static (MethodBase Target, Type Patch)[] Targets =>
     [
         (Target, typeof(BlueprintToggleUpdates)),
@@ -543,8 +549,18 @@ internal static class BlueprintToggleUpdates
                 state.Inputs.Clear();
                 if (ScanMethod(method, state) && !stateOwnCode)
                 {
-                    if (!Writers.Any(w => BlueprintToggleEvaluation.SameMethodDefinition(w, method))) return "unvetted toggle-state write in " + Name(method);
-                    writeSites++;
+                    if (own && OwnWriters.Any(w => BlueprintToggleEvaluation.SameMethodDefinition(w, method)))
+                    {
+                        // Vetted mod helper invoked only from an already-hooked writer (e.g. ShipMetadata.CopyPartMetadataFrom).
+                    }
+                    else if (!Writers.Any(w => BlueprintToggleEvaluation.SameMethodDefinition(w, method)))
+                    {
+                        return "unvetted toggle-state write in " + Name(method);
+                    }
+                    else
+                    {
+                        writeSites++;
+                    }
                 }
                 foreach ((OpCode op, FieldInfo field) in state.Inputs)
                 {

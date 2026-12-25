@@ -177,15 +177,16 @@ internal static class ParallelIdleParking
         }
     }
 
-    /// <summary>Epoch predicate and notification share a monitor, closing publication-before-wait lost wakeups.</summary>
+    /// <summary>Epoch predicate and full-barrier waiter count close publication-before-wait lost wakeups while skipping the monitor when 0 workers are parked.</summary>
     internal sealed class IdleGate(Func<bool> isRunning, int warmup, int timeout)
     {
         private readonly object _gate = new();
-        private int _ready;
-        private long _epoch, _parks, _signals;
+        private int _ready, _waiters;
+        private long _epoch, _parks, _signals, _pulses;
         internal bool IsEnabled => Volatile.Read(ref _ready) != 0;
         internal long ParkCount => Interlocked.Read(ref _parks);
         internal long SignalCount => Interlocked.Read(ref _signals);
+        internal long PulseCount => Interlocked.Read(ref _pulses);
         internal long ReadEpoch() => Volatile.Read(ref _epoch);
         internal void Enable() { lock (_gate) Volatile.Write(ref _ready, 1); }
         internal void Disarm()
@@ -193,17 +194,23 @@ internal static class ParallelIdleParking
             lock (_gate)
             {
                 Volatile.Write(ref _ready, 0);
-                Volatile.Write(ref _epoch, _epoch + 1);
+                Interlocked.Increment(ref _epoch);
                 Monitor.PulseAll(_gate);
             }
         }
         internal void Signal()
         {
+            // Full barrier publishes _epoch before reading _waiters; matches WaitForPublication's barrier after _waiters++.
+            Interlocked.Increment(ref _epoch);
+            Interlocked.Increment(ref _signals);
+            if (Volatile.Read(ref _waiters) == 0) return;
             lock (_gate)
             {
-                Volatile.Write(ref _epoch, _epoch + 1);
-                Interlocked.Increment(ref _signals);
-                Monitor.PulseAll(_gate);
+                if (Volatile.Read(ref _waiters) > 0)
+                {
+                    Interlocked.Increment(ref _pulses);
+                    Monitor.PulseAll(_gate);
+                }
             }
         }
         internal void WaitForPublication(ref SpinWait spin, int threshold, long epoch)
@@ -217,10 +224,21 @@ internal static class ParallelIdleParking
             lock (_gate)
             {
                 fallback = !IsEnabled;
-                if (!fallback && epoch == _epoch && isRunning())
+                if (!fallback && Volatile.Read(ref _epoch) == epoch && isRunning())
                 {
-                    Interlocked.Increment(ref _parks);
-                    Monitor.Wait(_gate, timeout);
+                    Interlocked.Increment(ref _waiters);
+                    try
+                    {
+                        if (Volatile.Read(ref _epoch) == epoch && isRunning())
+                        {
+                            Interlocked.Increment(ref _parks);
+                            Monitor.Wait(_gate, timeout);
+                        }
+                    }
+                    finally
+                    {
+                        Interlocked.Decrement(ref _waiters);
+                    }
                 }
             }
             if (fallback) spin.SpinOnce(threshold);

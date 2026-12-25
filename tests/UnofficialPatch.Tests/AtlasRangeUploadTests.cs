@@ -32,63 +32,128 @@ public sealed class AtlasRangeUploadTests : IDisposable
         Assert.True(AtlasRangeUpload.IsRequested("1"));
     }
 
-    private static (int, int)[] Spans(AtlasDirtySpans s) => Enumerable.Range(0, s.Count).Select(i => (s.Lo(i), s.Hi(i))).ToArray();
-
-    [Fact]
-    public void SpansMergeOverlappingAndAdjacentAndKeepOrder()
+    private static (int Lo, int Hi)[] Spans(AtlasDirtyBitmap bitmap, int limit)
     {
-        var s = new AtlasDirtySpans();
-        s.Add(10, 11);
-        s.Add(5, 5); // empty
-        s.Add(11, 12); // adjacent
-        s.Add(2, 3);
-        s.Add(20, 25);
-        Assert.Equal([(2, 3), (10, 12), (20, 25)], Spans(s));
-        s.Add(3, 21); // bridges all three
-        Assert.Equal([(2, 25)], Spans(s));
-        s.Clear();
-        Assert.Equal(0, s.Count);
+        Span<int> lo = stackalloc int[AtlasDirtyBitmap.MaxSpans + 1];
+        Span<int> hi = stackalloc int[AtlasDirtyBitmap.MaxSpans + 1];
+        int count = bitmap.CollectSpans(limit, lo, hi);
+        var result = new (int Lo, int Hi)[count];
+        for (int i = 0; i < count; i++) result[i] = (lo[i], hi[i]);
+        return result;
     }
 
     [Fact]
-    public void SpansCapMergesSmallestGap()
+    public void BitmapCoalescesWithinMaxGapBlocksAndKeepsLargerGapsSeparate()
     {
-        var s = new AtlasDirtySpans();
-        foreach (int i in new[] { 0, 10, 100, 1000 }) s.Add(i, i + 1);
-        Assert.Equal(AtlasDirtySpans.MaxSpans, s.Count);
-        s.Add(12, 13); // gap 1 to [10,11) is the smallest
-        Assert.Equal([(0, 1), (10, 13), (100, 101), (1000, 1001)], Spans(s));
-        s.Add(5000, 5001); // smallest gap now [0,1)-[10,13)
-        Assert.Equal([(0, 13), (100, 101), (1000, 1001), (5000, 5001)], Spans(s));
+        var b = new AtlasDirtyBitmap();
+        b.Add(5, 5); // empty
+        Assert.Equal(0, b.Dirty);
+        Assert.Empty(Spans(b, 256));
+
+        // Block 0 ([0,8)) and Block 5 ([40,48)): gap is 4 blocks == MaxGapBlocks -> coalesced.
+        b.Add(2, 3);
+        b.Add(41, 42);
+        Assert.Equal([(0, 48)], Spans(b, 256));
+
+        // Block 10 ([80,88)): gap from Block 5 is 4 blocks (blocks 6,7,8,9) -> coalesced.
+        b.Add(82, 83);
+        Assert.Equal([(0, 88)], Spans(b, 256));
+
+        // Block 16 ([128,136)): gap from Block 10 is 5 blocks (11..15) > MaxGapBlocks -> separate span.
+        b.Add(130, 131);
+        Assert.Equal([(0, 88), (128, 136)], Spans(b, 256));
+
+        // Clamping to limit trims the last span without exceeding limit.
+        Assert.Equal([(0, 88), (128, 133)], Spans(b, 133));
+
+        b.Clear();
+        Assert.Equal(0, b.Dirty);
+        Assert.Empty(Spans(b, 256));
     }
 
     [Fact]
-    public void SpansFuzzCoverEveryMarkWithinBoundsAndCap()
+    public void ScatteredDirtyQuadsEmitTightSpansWithoutBridgingThousandsOfCleanQuads()
+    {
+        const int totalQuads = 40_000;
+        var b = new AtlasDirtyBitmap();
+        // 20 scattered single-quad writes spaced 2,000 quads apart across a 40k-quad atlas.
+        for (int k = 0; k < 20; k++) b.Add(k * 2000 + 3, k * 2000 + 4);
+
+        (int Lo, int Hi)[] spans = Spans(b, totalQuads);
+        Assert.Equal(20, spans.Length);
+        int uploadedQuads = spans.Sum(s => s.Hi - s.Lo);
+        Assert.Equal(20 * AtlasDirtyBitmap.BlockSize, uploadedQuads); // 160 quads instead of ~38,000
+        for (int k = 0; k < 20; k++)
+            Assert.Equal((k * 2000, k * 2000 + AtlasDirtyBitmap.BlockSize), spans[k]);
+    }
+
+    [Fact]
+    public void BitmapCapMergesSmallestGapWhenExceedingMaxSpans()
+    {
+        const int stride = 200; // 25 blocks >> MaxGapBlocks
+        const int limit = 20_000;
+        var b = new AtlasDirtyBitmap();
+        // Create MaxSpans + 1 separate islands; put a smaller gap between island 1 and island 2.
+        b.Add(0, 1); // [0, 8)
+        b.Add(stride, stride + 1); // [200, 208)
+        b.Add(stride + 56, stride + 57); // [256, 264) -> gap 48 (6 blocks, > MaxGapBlocks, smallest among all gaps)
+        for (int k = 3; k <= AtlasDirtyBitmap.MaxSpans; k++)
+            b.Add(k * stride, k * stride + 1);
+
+        (int Lo, int Hi)[] spans = Spans(b, limit);
+        Assert.Equal(AtlasDirtyBitmap.MaxSpans, spans.Length);
+        Assert.Equal((0, 8), spans[0]);
+        Assert.Equal((stride, stride + 64), spans[1]); // smallest gap merged
+        Assert.Equal((3 * stride, 3 * stride + 8), spans[2]);
+    }
+
+    [Fact]
+    public void BitmapReplaceWithPreservesDirtyFlagAndClearsStaleWords()
+    {
+        var dst = new AtlasDirtyBitmap();
+        var src = new AtlasDirtyBitmap();
+        dst.Add(0, 8);       // word 0
+        dst.Add(4096, 4104); // word 8
+        src.Add(1024, 1032); // word 2
+        dst.ReplaceWith(src);
+        Assert.Equal(1, dst.Dirty);
+        Assert.Equal([(1024, 1032)], Spans(dst, 8192));
+
+        src.Clear();
+        dst.ReplaceWith(src);
+        Assert.Equal(0, dst.Dirty);
+        Assert.Empty(Spans(dst, 8192));
+    }
+
+    [Fact]
+    public void BitmapFuzzCoversEveryMarkWithinBoundsAndCap()
     {
         var rng = new Random(20261031);
         for (int round = 0; round < 2000; round++)
         {
-            var s = new AtlasDirtySpans();
-            var marked = new bool[300];
+            int limit = rng.Next(1, 2000);
+            var b = new AtlasDirtyBitmap();
+            var marked = new bool[limit];
             int min = int.MaxValue, max = int.MinValue;
-            for (int m = rng.Next(1, 40); m > 0; m--)
+            for (int m = rng.Next(1, 120); m > 0; m--)
             {
-                int lo = rng.Next(0, 300), hi = Math.Min(300, lo + rng.Next(1, 8));
-                s.Add(lo, hi);
+                int lo = rng.Next(0, limit), hi = Math.Min(limit, lo + rng.Next(1, 12));
+                b.Add(lo, hi);
                 for (int i = lo; i < hi; i++) marked[i] = true;
                 min = Math.Min(min, lo);
                 max = Math.Max(max, hi);
-                Assert.InRange(s.Count, 1, AtlasDirtySpans.MaxSpans);
             }
-            for (int k = 0; k < s.Count; k++)
+            (int Lo, int Hi)[] spans = Spans(b, limit);
+            Assert.InRange(spans.Length, 1, AtlasDirtyBitmap.MaxSpans);
+            for (int k = 0; k < spans.Length; k++)
             {
-                Assert.True(s.Lo(k) < s.Hi(k));
-                if (k > 0) Assert.True(s.Hi(k - 1) < s.Lo(k)); // sorted, disjoint, non-adjacent
+                Assert.True(spans[k].Lo >= 0 && spans[k].Lo < spans[k].Hi && spans[k].Hi <= limit);
+                if (k > 0) Assert.True(spans[k - 1].Hi < spans[k].Lo); // sorted, disjoint, non-adjacent
             }
-            Assert.Equal(min, s.Lo(0));
-            Assert.Equal(max, s.Hi(s.Count - 1));
+            Assert.True(spans[0].Lo <= min);
+            Assert.True(spans[^1].Hi >= max);
             for (int i = 0; i < marked.Length; i++)
-                if (marked[i]) Assert.Contains(Enumerable.Range(0, s.Count), k => s.Lo(k) <= i && i < s.Hi(k));
+                if (marked[i]) Assert.Contains(spans, s => s.Lo <= i && i < s.Hi);
         }
     }
 
@@ -176,7 +241,7 @@ public sealed class AtlasRangeUploadTests : IDisposable
 
     private static void Upload(GraphicsArray<AtlasQuad> array) => ((D3D11BaseGraphicsArray<AtlasQuad>)array).UpdateDirtyData();
 
-    private static AtlasDirtySpans Pending(AtlasRangeArray a) => (AtlasDirtySpans)AccessTools.Field(typeof(AtlasRangeArray), "_spans").GetValue(a)!;
+    private static AtlasDirtyBitmap Pending(AtlasRangeArray a) => (AtlasDirtyBitmap)AccessTools.Field(typeof(AtlasRangeArray), "_dirty").GetValue(a)!;
 
     private static unsafe bool Same(byte[] a, byte[] b, int index) =>
         a.AsSpan(index * sizeof(AtlasQuad), sizeof(AtlasQuad)).SequenceEqual(b.AsSpan(index * sizeof(AtlasQuad), sizeof(AtlasQuad)));
@@ -185,21 +250,21 @@ public sealed class AtlasRangeUploadTests : IDisposable
     public unsafe void OffsetUploadsSendOnlyMarkedSpansAndPreserveTheRest()
     {
         var rng = new Random(1);
-        using var a = new AtlasRangeArray(_warp.Gfx, 64);
-        for (int i = 0; i < 64; i++) a[i] = Quad(rng);
+        using var a = new AtlasRangeArray(_warp.Gfx, 128);
+        for (int i = 0; i < 128; i++) a[i] = Quad(rng);
         Upload(a);
-        Assert.Equal(Shadow(a, 64), _warp.Read(a, 64));
-        byte[] before = _warp.Read(a, 64);
-        a[5] = Quad(rng);
-        a[40] = Quad(rng);
-        a[41] = Quad(rng);
-        a.GetUnsafeTempPointer(readOnly: true)[20] = Quad(rng); // unmarked: must not reach the GPU
-        Assert.Equal([(5, 6), (40, 42)], Spans(Pending(a)));
+        Assert.Equal(Shadow(a, 128), _warp.Read(a, 128));
+        byte[] before = _warp.Read(a, 128);
+        a[5] = Quad(rng);    // block 0 [0, 8)
+        a[100] = Quad(rng);  // block 12 [96, 104) -> gap 11 blocks > MaxGapBlocks
+        a[101] = Quad(rng);
+        a.GetUnsafeTempPointer(readOnly: true)[50] = Quad(rng); // unmarked in clean gap: must not reach the GPU
+        Assert.Equal([(0, 8), (96, 104)], Spans(Pending(a), a.Size));
         Upload(a);
-        Assert.Equal(0, Pending(a).Count);
-        byte[] gpu = _warp.Read(a, 64), cpu = Shadow(a, 64);
-        for (int i = 0; i < 64; i++)
-            Assert.True(i == 20 ? Same(gpu, before, i) && !Same(gpu, cpu, i) : Same(gpu, cpu, i), "element " + i);
+        Assert.Equal(0, Pending(a).Dirty);
+        byte[] gpu = _warp.Read(a, 128), cpu = Shadow(a, 128);
+        for (int i = 0; i < 128; i++)
+            Assert.True(i == 50 ? Same(gpu, before, i) && !Same(gpu, cpu, i) : Same(gpu, cpu, i), "element " + i);
     }
 
     [Fact]
@@ -210,8 +275,8 @@ public sealed class AtlasRangeUploadTests : IDisposable
         for (int i = 0; i < 32; i++) a[i] = Quad(rng);
         Upload(a);
         a.Resize(100);
-        a[90] = Quad(rng);
-        Assert.Equal([(0, 32), (90, 91)], Spans(Pending(a)));
+        a[90] = Quad(rng); // block 11 [88, 96); gap from [0, 32) (blocks 0..3) is 7 blocks > MaxGapBlocks
+        Assert.Equal([(0, 32), (88, 96)], Spans(Pending(a), a.Size));
         Upload(a);
         byte[] gpu = _warp.Read(a, 100), cpu = Shadow(a, 100);
         for (int i = 0; i < 100; i++)
@@ -227,11 +292,11 @@ public sealed class AtlasRangeUploadTests : IDisposable
         Upload(a);
         ref AtlasQuad slot = ref a.GetRef(3);
         Upload(a); // runs between the mark and the caller's write
+        Assert.Equal(1, Pending(a).Dirty); // escaped mark stays pending for one more upload
         slot = Quad(rng);
         Upload(a);
         Assert.Equal(Shadow(a, 8), _warp.Read(a, 8));
-        Upload(a);
-        Assert.Equal(0, Pending(a).Count);
+        Assert.Equal(0, Pending(a).Dirty);
     }
 
     [Fact]
@@ -365,13 +430,13 @@ public sealed class AtlasRangeUploadTests : IDisposable
             Upload(a);
             AtlasRangeUpload.RemoveAt(list, 3);
             Assert.Equal(3, list.Count);
-            Assert.Equal(0, Pending(a).Count); // nothing copied, nothing to upload
+            Assert.Equal(0, Pending(a).Dirty); // nothing copied, nothing to upload
             AtlasRangeUpload.SetForeign("test owner");
             try
             {
                 AtlasRangeUpload.RemoveAt(list, 2); // native: zero-length CopyTo marks the whole array
                 Assert.Equal(2, list.Count);
-                Assert.Equal([(0, a.Size)], Spans(Pending(a)));
+                Assert.Equal([(0, a.Size)], Spans(Pending(a), a.Size));
             }
             finally { AtlasRangeUpload.SetForeign(null); }
             list.Clear();

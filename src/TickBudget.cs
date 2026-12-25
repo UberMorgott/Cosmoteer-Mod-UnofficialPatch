@@ -8,6 +8,7 @@ using Cosmoteer;
 using Cosmoteer.Game.Multiplayer;
 using Cosmoteer.Simulation;
 using Halfling;
+using Halfling.Application;
 using Halfling.Timing;
 using HarmonyLib;
 
@@ -70,11 +71,34 @@ internal static class TickBudget
 
     // Main thread only. Averages belong to one SimRoot: a new game (or an MP sim) starts from unknown.
     private static readonly WeakReference<SimRoot?> _sim = new(null);
+    private static Director? _director;
     private static double _tickCost;   // average wall seconds of one SimRoot.FixedUpdate; 0 = unknown (no cap)
     private static double _otherCost;  // average non-tick work per frame (FrameStarting..FrameEnded minus ticks)
     private static double _ticksInFrame;
     private static long _frameStart;
-    private static bool _subscribed;
+
+    internal static void Subscribe(Director? director)
+    {
+        if (_director != null || director == null) return;
+        _director = director;
+        director.FrameStarting += OnFrameStarting;
+        director.FrameEnded += OnFrameEnded;
+    }
+
+    internal static void Disable()
+    {
+        if (_director is { } director)
+        {
+            director.FrameStarting -= OnFrameStarting;
+            director.FrameEnded -= OnFrameEnded;
+            _director = null;
+        }
+        _sim.SetTarget(null);
+        _tickCost = 0;
+        _otherCost = 0;
+        _ticksInFrame = 0;
+        _frameStart = 0;
+    }
 
     public static void Prefix(out long __state) => __state = Stopwatch.GetTimestamp();
 
@@ -113,12 +137,7 @@ internal static class TickBudget
     /// <summary>Main thread, once per SP frame: caps the real delta time SPManager.Update hands to the sim.</summary>
     internal static double Limit(NetManager net, double vanilla)
     {
-        if (!_subscribed)
-        {
-            _subscribed = true; // the Director lives as long as the app
-            App.Director.FrameStarting += OnFrameStarting;
-            App.Director.FrameEnded += OnFrameEnded;
-        }
+        Subscribe(App.Director);
         Own(net.Sim);
         if (net.Game.DebugTools is { TickStepMode: true } or { FullThrottle: true }) return vanilla;
         double frame = 1.0 / (int)Settings.TargetFps;

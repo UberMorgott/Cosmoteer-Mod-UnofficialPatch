@@ -19,7 +19,8 @@ namespace UnofficialPatch;
 /// consumer last read, so all readers keep agreeing and each source channel stays within 1/255 of the exact value
 /// (an approved small visual approximation; blended pixels where glows overlap may differ slightly more).
 /// Only <c>ColorChanged</c> consumers see the effect, all render/effect code (PartGraphics, sprite components,
-/// PartMultiColor, PartContinuousEffects); no sim code reads it. Off: <c>UNOFFICIAL_PATCH_GLOW_QUANTIZE=0</c>.
+/// PartMultiColor, PartContinuousEffects); no sim code reads it. Off by default (strict zero-visual-loss baseline);
+/// opt in with <c>UNOFFICIAL_PATCH_GLOW_QUANTIZE=1</c>.
 /// <para/>
 /// Deciding needs the new colour during the source's <c>ValueChanged</c> event (which can fire inside the sim), while
 /// vanilla only reads it later on draw. So only colours whose every channel provider is an exact
@@ -34,7 +35,7 @@ namespace UnofficialPatch;
 internal static class GlowQuantize
 {
     internal static readonly bool Requested = IsRequested(Environment.GetEnvironmentVariable("UNOFFICIAL_PATCH_GLOW_QUANTIZE"));
-    internal static bool IsRequested(string? value) => value != "0";
+    internal static bool IsRequested(string? value) => value == "1";
 
     internal const float Step = 1f / 255f;
     private const string IlSha256 = "61150B1A9336B7D6EBCBB6D6F81E297DF97BAC382B1485E09206D633870775D8";
@@ -66,7 +67,10 @@ internal static class GlowQuantize
     internal static readonly MethodBase[] Dependencies =
         [Target, UpdateColor, AccessTools.PropertyGetter(typeof(PartValueColor), nameof(PartValueColor.Color)), StayRegistered.GraphicsUpdateColor, .. ProviderGetters];
 
-    internal static (MethodBase Target, Type Patch)[] Patches => Requested ? [(Target, typeof(GlowQuantize)), (StayRegistered.GraphicsUpdateColor, typeof(StayRegistered))] : [];
+    internal static readonly (MethodBase Target, Type Patch)[] AllPatches =
+        [(Target, typeof(GlowQuantize)), (StayRegistered.GraphicsUpdateColor, typeof(StayRegistered))];
+
+    internal static (MethodBase Target, Type Patch)[] Patches => Requested ? AllPatches : [];
 
     private static int _ready;
     private static string? _foreign, _loggedForeign;
@@ -92,9 +96,10 @@ internal static class GlowQuantize
     }
 
     /// <summary>Throws when the hook is missing (rolls back every patch).</summary>
-    internal static bool Initialize()
+    internal static bool Initialize() => !Requested || InitializeInstalled();
+
+    internal static bool InitializeInstalled()
     {
-        if (!Requested) return true;
         Patches? patches = Harmony.GetPatchInfo(Target);
         if (patches == null || !patches.Transpilers.Any(p => p.owner == Patcher.HarmonyId && p.PatchMethod.DeclaringType == typeof(GlowQuantize)))
             throw new InvalidOperationException("Glow quantize hook missing on PartValueColor.OnValueChanged");

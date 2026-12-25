@@ -1,8 +1,12 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 using System.Reflection.Emit;
+using System.Runtime.CompilerServices;
 using Cosmoteer.Game.Multiplayer;
+using Cosmoteer.Simulation;
+using Halfling.Application;
 using HarmonyLib;
 using Xunit;
 
@@ -102,5 +106,43 @@ public sealed class TickBudgetTests
         Assert.Equal(typeof(SPManager), TickBudget.Pacing.Update.DeclaringType);
         Assert.True(typeof(SPManager).IsSealed);
         Assert.False(typeof(RecordableSPManager).IsSubclassOf(typeof(SPManager)));
+    }
+
+    [Fact]
+    public void DisableUnsubscribesDirectorAndResetsState()
+    {
+        static FieldInfo Field(Type type, string name) => type.GetField(name, BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Static | BindingFlags.Instance)!;
+        var director = (Director)RuntimeHelpers.GetUninitializedObject(typeof(Director));
+        var sim = (SimRoot)RuntimeHelpers.GetUninitializedObject(typeof(SimRoot));
+        FieldInfo startEvent = Field(typeof(Director), "FrameStarting");
+        FieldInfo endEvent = Field(typeof(Director), "FrameEnded");
+        TickBudget.Disable();
+        try
+        {
+            TickBudget.Subscribe(director);
+            Assert.NotNull(startEvent.GetValue(director));
+            Assert.NotNull(endEvent.GetValue(director));
+            TickBudget.Prefix(out long start);
+            TickBudget.Postfix(sim, start - 10_000);
+            ((EventHandler<EventArgs>)startEvent.GetValue(director)!).Invoke(director, EventArgs.Empty);
+            ((EventHandler<EventArgs>)endEvent.GetValue(director)!).Invoke(director, EventArgs.Empty);
+            Assert.True((double)Field(typeof(TickBudget), "_tickCost").GetValue(null)! > 0);
+            Assert.NotEqual(0L, (long)Field(typeof(TickBudget), "_frameStart").GetValue(null)!);
+
+            TickBudget.Disable();
+            Assert.Null(startEvent.GetValue(director));
+            Assert.Null(endEvent.GetValue(director));
+            Assert.Null(Field(typeof(TickBudget), "_director").GetValue(null));
+            Assert.Equal(0.0, (double)Field(typeof(TickBudget), "_tickCost").GetValue(null)!);
+            Assert.Equal(0.0, (double)Field(typeof(TickBudget), "_otherCost").GetValue(null)!);
+            Assert.Equal(0.0, (double)Field(typeof(TickBudget), "_ticksInFrame").GetValue(null)!);
+            Assert.Equal(0L, (long)Field(typeof(TickBudget), "_frameStart").GetValue(null)!);
+            Assert.False(((WeakReference<SimRoot?>)Field(typeof(TickBudget), "_sim").GetValue(null)!).TryGetTarget(out _));
+            TickBudget.Disable(); // idempotent
+        }
+        finally
+        {
+            TickBudget.Disable();
+        }
     }
 }

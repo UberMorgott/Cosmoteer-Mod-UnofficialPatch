@@ -44,6 +44,7 @@ internal static class SharedGenericRetarget
     private static readonly object Gate = new();
     private static State? _state;
     private static (EventInfo Event, object Runtime, Delegate Handler)? _subscription;
+    private static (object Locker, IDictionary Detours)? _harmonyDetours;
     private static readonly ConcurrentQueue<MethodBase> FailedFamilies = new();
     private static int _failed;
     private static int _retargets;
@@ -93,6 +94,7 @@ internal static class SharedGenericRetarget
                 }
                 if (_subscription != null) throw new InvalidOperationException("previous listener could not be removed");
                 HarmonyPatchIdentity.ValidateRuntime();
+                _ = BindHarmonyDetoursLocked();
                 if (Canon == null) throw new NotSupportedException("System.__Canon missing");
                 Assembly monoMod = typeof(Harmony).Assembly;
                 Type triple = Require(monoMod.GetType("MonoMod.Core.Platforms.PlatformTriple"), "PlatformTriple");
@@ -191,6 +193,63 @@ internal static class SharedGenericRetarget
 
     private static T Require<T>(T? value, string what) where T : class =>
         value ?? throw new NotSupportedException("MonoMod changed: " + what + " missing");
+
+    /// <summary>
+    /// Harmony 2.4.2's <c>Unpatch</c> never disposes the underlying MonoMod detour when a method's last patch is removed:
+    /// it builds a closed-type passthrough wrapper (<c>*_PatchN</c>) copying vanilla IL specialized for <c>&lt;Part&gt;</c>
+    /// and detours the shared <c>&lt;__Canon&gt;</c> native entry point to it, which crashes other instantiations
+    /// (<c>&lt;BlueprintPart&gt;</c>) with <see cref="ArrayTypeMismatchException"/> or <see cref="EntryPointNotFoundException"/>.
+    /// When no Harmony patches remain on <paramref name="target"/>, disposes and removes that empty detour so all native
+    /// entry points (R2R and tier-1) revert to true vanilla <c>&lt;__Canon&gt;</c> code.
+    /// </summary>
+    internal static bool RestoreIfUnpatched(MethodBase target)
+    {
+        (object locker, IDictionary detours) = BindHarmonyDetours();
+        lock (locker)
+        {
+            Patches? info = Harmony.GetPatchInfo(target);
+            if (info != null && (info.Prefixes.Count != 0 || info.Postfixes.Count != 0 || info.Transpilers.Count != 0
+                || info.Finalizers.Count != 0 || info.InnerPrefixes.Count != 0 || info.InnerPostfixes.Count != 0))
+            {
+                return false;
+            }
+            lock (detours)
+            {
+                if (!detours.Contains(target)) return false;
+                if (detours[target] is not IDisposable detour)
+                    throw new InvalidOperationException("Harmony detour for " + target + " is not disposable");
+                detour.Dispose();
+                detours.Remove(target);
+                return true;
+            }
+        }
+    }
+
+    private static (object Locker, IDictionary Detours) BindHarmonyDetours()
+    {
+        lock (Gate) return BindHarmonyDetoursLocked();
+    }
+
+    private static (object Locker, IDictionary Detours) BindHarmonyDetoursLocked()
+    {
+        if (_harmonyDetours is { } bound) return bound;
+        HarmonyPatchIdentity.ValidateRuntime();
+        FieldInfo lockerField = Require(typeof(PatchProcessor).GetField("locker", BindingFlags.NonPublic | BindingFlags.Static), "PatchProcessor.locker");
+        if (!lockerField.IsInitOnly) throw new NotSupportedException("PatchProcessor.locker changed");
+        object locker = Require(lockerField.GetValue(null), "PatchProcessor.locker value");
+        Type patchTools = Require(typeof(Harmony).Assembly.GetType("HarmonyLib.PatchTools"), "PatchTools");
+        FieldInfo detoursField = Require(patchTools.GetField("detours", BindingFlags.NonPublic | BindingFlags.Static), "PatchTools.detours");
+        if (!detoursField.IsInitOnly || !detoursField.FieldType.IsGenericType || detoursField.FieldType.GetGenericTypeDefinition() != typeof(Dictionary<,>)
+            || detoursField.FieldType.GetGenericArguments()[0] != typeof(MethodBase)
+            || !typeof(IDisposable).IsAssignableFrom(detoursField.FieldType.GetGenericArguments()[1]))
+        {
+            throw new NotSupportedException("PatchTools.detours type changed");
+        }
+        IDictionary detours = Require(detoursField.GetValue(null) as IDictionary, "PatchTools.detours value");
+        bound = (locker, detours);
+        _harmonyDetours = bound;
+        return bound;
+    }
 
     /// <summary>MonoMod compile event: runs on the compiling thread, after MonoMod's own (exact-key) handler. Takes no lock of its own.</summary>
     internal static void OnCompiled(RuntimeMethodHandle handle, MethodBase? method, IntPtr codeStart, IntPtr codeRw, ulong codeSize)

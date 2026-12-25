@@ -21,11 +21,13 @@ public sealed class GlowQuantizeTests
     private const string ForeignId = "performance.tests.foreign-glow";
 
     [Fact]
-    public void KillSwitchIsOnlyZero()
+    public void OptInIsOnlyOne()
     {
+        Assert.False(GlowQuantize.IsRequested(null));
+        Assert.False(GlowQuantize.IsRequested(""));
         Assert.False(GlowQuantize.IsRequested("0"));
-        Assert.True(GlowQuantize.IsRequested(null));
         Assert.True(GlowQuantize.IsRequested("1"));
+        Assert.Equal(GlowQuantize.Requested ? GlowQuantize.AllPatches.Length : 0, GlowQuantize.Patches.Length);
     }
 
     [Fact]
@@ -240,9 +242,9 @@ public sealed class GlowQuantizeTests
         var own = new Harmony(Patcher.HarmonyId);
         try
         {
-            foreach ((MethodBase target, Type patch) in GlowQuantize.Patches)
+            foreach ((MethodBase target, Type patch) in GlowQuantize.AllPatches)
                 own.Patch(target, transpiler: new HarmonyMethod(patch.GetMethod("Transpiler", BindingFlags.Public | BindingFlags.Static)));
-            Assert.True(GlowQuantize.Initialize());
+            Assert.True(GlowQuantize.InitializeInstalled());
             Assert.True(GlowQuantize.Active);
             body();
         }
@@ -250,7 +252,7 @@ public sealed class GlowQuantizeTests
         {
             GlowQuantize.Disable();
             GlowQuantize.SetForeign(null);
-            foreach ((MethodBase target, _) in GlowQuantize.Patches) own.Unpatch(target, HarmonyPatchType.All, own.Id);
+            foreach ((MethodBase target, _) in GlowQuantize.AllPatches) own.Unpatch(target, HarmonyPatchType.All, own.Id);
         }
     }
 

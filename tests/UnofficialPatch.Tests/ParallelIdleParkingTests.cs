@@ -318,4 +318,87 @@ public class ParallelIdleParkingTests
         Assert.Equal(1, gate.ParkCount);
         Assert.Equal(0, gate.SignalCount);
     }
+
+    [Fact]
+    public void SignalSkipsLockAndPulseWhenNoWorkersParked()
+    {
+        var gate = new ParallelIdleParking.IdleGate(static () => true, 0, 30_000);
+        gate.Enable();
+        long epoch = gate.ReadEpoch();
+        gate.Signal();
+        Assert.Equal(epoch + 1, gate.ReadEpoch());
+        Assert.Equal(1, gate.SignalCount);
+        Assert.Equal(0, gate.PulseCount);
+        var spin = new SpinWait();
+        gate.WaitForPublication(ref spin, -1, epoch);
+        Assert.Equal(0, gate.ParkCount);
+
+        var sleeper = new Thread(() =>
+        {
+            var s = new SpinWait();
+            gate.WaitForPublication(ref s, -1, gate.ReadEpoch());
+        })
+        { IsBackground = true };
+        try
+        {
+            sleeper.Start();
+            Assert.True(SpinWait.SpinUntil(() => gate.ParkCount == 1, 3000));
+            gate.Signal();
+            Assert.True(sleeper.Join(2000));
+            Assert.Equal(2, gate.SignalCount);
+            Assert.Equal(1, gate.PulseCount);
+        }
+        finally
+        {
+            gate.Disarm();
+            Assert.True(sleeper.Join(2000));
+        }
+    }
+
+    [Fact]
+    public void ConcurrentSignalAndWaitNeverLosesWakeup()
+    {
+        // 30 s safety timeout: any single lost wakeup stalls a round and fails the 5 s wait.
+        var gate = new ParallelIdleParking.IdleGate(static () => true, 0, 30_000);
+        gate.Enable();
+        const int workers = 3, rounds = 2000;
+        int published = 0, completed = 0;
+        using var roundDone = new SemaphoreSlim(0, 1);
+        Thread[] threads = Enumerable.Range(0, workers).Select(_ => new Thread(() =>
+        {
+            var spin = new SpinWait();
+            int seen = 0;
+            while (seen < rounds && gate.IsEnabled)
+            {
+                long epoch = gate.ReadEpoch();
+                int current = Volatile.Read(ref published);
+                if (current > seen)
+                {
+                    seen = current;
+                    if (Interlocked.Increment(ref completed) == workers) roundDone.Release();
+                    continue;
+                }
+                gate.WaitForPublication(ref spin, -1, epoch);
+            }
+        })
+        { IsBackground = true }).ToArray();
+        try
+        {
+            foreach (Thread t in threads) t.Start();
+            for (int r = 1; r <= rounds; r++)
+            {
+                Volatile.Write(ref completed, 0);
+                Volatile.Write(ref published, r);
+                gate.Signal();
+                Assert.True(roundDone.Wait(5000, TestContext.Current.CancellationToken), $"lost wakeup at round {r}");
+            }
+            foreach (Thread t in threads) Assert.True(t.Join(5000));
+            Assert.Equal(rounds, gate.SignalCount);
+        }
+        finally
+        {
+            gate.Disarm();
+            foreach (Thread t in threads) Assert.True(t.Join(2000));
+        }
+    }
 }

@@ -3,8 +3,14 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
+using System.Runtime.CompilerServices;
 using System.Threading;
+using Cosmoteer.Data;
+using Cosmoteer.Resources;
+using Cosmoteer.Ships;
 using Cosmoteer.Ships.Blueprints;
+using Cosmoteer.Ships.Networks;
+using Cosmoteer.Ships.Networks.Queries;
 using Cosmoteer.Ships.Parts;
 using Cosmoteer.Ships.Statuses;
 using Halfling.Geometry;
@@ -120,7 +126,7 @@ public sealed class SharedGenericRetargetTests
         try
         {
             MethodBase[] shared = PatcherShared();
-            Assert.Equal(3, shared.Length); // BoundingPoints, StatusTempDispose<Part>, SplitAlloc toggle RemoveAll; update when adding one
+            Assert.Equal(13, shared.Length); // BoundingPoints, StatusTempDispose<Part>, SplitAlloc toggle RemoveAll, 7 SubnetworkQueryIter, 3 ContiguityAlloc; update when adding one
             Assert.True(SharedGenericRetarget.Enable(shared, out string? error), error);
             foreach (MethodBase target in shared)
             {
@@ -239,10 +245,12 @@ public sealed class SharedGenericRetargetTests
             });
             Assert.False(SharedGenericRetarget.Failed);
             Assert.DoesNotContain(Patcher.HarmonyId, Harmony.GetPatchInfo(BoundingPoints.Target)?.Owners ?? []);
+            Assert.False(SharedGenericRetarget.RestoreIfUnpatched(BoundingPoints.Target)); // empty detour already disposed
         }
         finally
         {
             harmony.UnpatchAll(Patcher.HarmonyId);
+            _ = SharedGenericRetarget.RestoreIfUnpatched(BoundingPoints.Target);
         }
     }
 
@@ -299,6 +307,155 @@ public sealed class SharedGenericRetargetTests
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     private static void NativeUpdate() => _nativeUpdates++;
+    /// <summary>
+    /// End-to-end regression for BLOCK #1 and post-tier-up execution:
+    /// Patcher.Apply() -> drive shared-generic patches across tiering rounds and execute BOTH Part and BlueprintPart
+    /// (verifying real patches stay active via 0-alloc SubnetworkQueryIter and contiguity results) -> Patcher.RollBack()
+    /// -> execute BOTH Part and BlueprintPart again on true vanilla &lt;__Canon&gt; code (no ArrayTypeMismatchException on
+    /// UpdateContiguity, no EntryPointNotFoundException on OnSubnetworkRebuild).
+    /// </summary>
+    [Fact]
+    public void ApplyTierUpAndRollBackKeepBothPartAndBlueprintWorking()
+    {
+        bool wasEnabled = Reset();
+        var harmony = new Harmony(Patcher.HarmonyId);
+        try
+        {
+            Assert.True(Patcher.Apply());
+
+            SubnetworkQueryCache<Part, PartComponent> partCache = CreateRebuildableCache<Part, PartComponent>();
+            SubnetworkQueryCache<BlueprintPart, BlueprintPartComponent> bpCache = CreateRebuildableCache<BlueprintPart, BlueprintPartComponent>();
+            StructureContiguityManager partContig = CreateContiguityManager<StructureContiguityManager, PartsManager, Part>();
+            BlueprintContiguityManager bpContig = CreateContiguityManager<BlueprintContiguityManager, BlueprintPartsManager, BlueprintPart>();
+
+            // Drive sustained rounds with pauses so tiered compilation triggers on the real patched methods.
+            for (int round = 0; round < Rounds; round++)
+            {
+                for (int i = 0; i < CallsPerRound; i++)
+                {
+                    partCache.OnResourceOperationStart();
+                    partCache.OnResourceOperationEnd();
+                    partCache.OnSubnetworkRebuild();
+                    partContig._checkContiguity = true;
+                    partContig.UpdateContiguity();
+                }
+                Thread.Sleep(PauseMs);
+            }
+            Assert.False(SharedGenericRetarget.Failed);
+
+            // Post-tier-up execution for BOTH Part and BlueprintPart: real patches must still be active (0 allocs on BlueprintPart too).
+            bpCache.OnResourceOperationStart();
+            bpCache.OnResourceOperationEnd();
+            long beforeAlloc = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 200; i++)
+            {
+                bpCache.OnResourceOperationStart();
+                bpCache.OnResourceOperationEnd();
+            }
+            Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - beforeAlloc);
+            partCache.OnSubnetworkRebuild();
+            bpCache.OnSubnetworkRebuild();
+            partContig._checkContiguity = true;
+            partContig.UpdateContiguity();
+            Assert.True(partContig.IsContiguous);
+            bpContig._checkContiguity = true;
+            bpContig.UpdateContiguity();
+            Assert.True(bpContig.IsContiguous);
+
+            // RollBack must dispose empty shared-generic detours and restore true vanilla <__Canon> code.
+            Patcher.RollBack(() => harmony.UnpatchAll(Patcher.HarmonyId));
+            foreach (MethodBase target in PatcherShared())
+                Assert.False(SharedGenericRetarget.RestoreIfUnpatched(target));
+
+            // Post-RollBack execution: BOTH Part and BlueprintPart must run vanilla without ArrayTypeMismatchException or EntryPointNotFoundException.
+            partContig._checkContiguity = true;
+            partContig.UpdateContiguity();
+            Assert.True(partContig.IsContiguous);
+            bpContig._checkContiguity = true;
+            bpContig.UpdateContiguity();
+            Assert.True(bpContig.IsContiguous);
+
+            partCache.OnSubnetworkRebuild();
+            bpCache.OnSubnetworkRebuild();
+            partCache.OnResourceOperationStart();
+            partCache.OnResourceOperationEnd();
+            bpCache.OnResourceOperationStart();
+            bpCache.OnResourceOperationEnd();
+        }
+        finally
+        {
+            if (Harmony.HasAnyPatches(Patcher.HarmonyId))
+                Patcher.RollBack(() => harmony.UnpatchAll(Patcher.HarmonyId));
+            Restore(wasEnabled);
+        }
+    }
+
+    private static SubnetworkQueryCache<TPart, TComponent> CreateRebuildableCache<TPart, TComponent>()
+        where TPart : CommonBasePart
+        where TComponent : class, IPartComponent<TPart>
+    {
+        var subnet = new PartSubnetwork<TPart, TComponent>(null!);
+        _ = subnet.Queries.QueryResourceSources(new PartNetworkResourceQuery(new ID<ResourceRules>("retarget"), default!));
+        return subnet._queryCache;
+    }
+
+    private static TContiguity CreateContiguityManager<TContiguity, TPartsMgr, TPart>()
+        where TContiguity : CommonBaseContiguityManager<TPart>
+        where TPartsMgr : CommonBasePartsManager<TPart>
+        where TPart : CommonBasePart
+    {
+        var partsMgr = (TPartsMgr)RuntimeHelpers.GetUninitializedObject(typeof(TPartsMgr));
+        var cells = new Dictionary<IntVector2, TPart>();
+        var ordered = new List<TPart>();
+        SetField(partsMgr, "_partsByCell", cells);
+        SetField(partsMgr, "_orderedParts", ordered);
+
+        var cm = (TContiguity)RuntimeHelpers.GetUninitializedObject(typeof(TContiguity));
+        if (typeof(TContiguity) == typeof(StructureContiguityManager))
+        {
+            Type fuFields = typeof(Halfling.Scene2D.SceneComponent).GetNestedType("FixedUpdateFields", BindingFlags.NonPublic | BindingFlags.Public)!;
+            SetField(cm, "_fuFields", RuntimeHelpers.GetUninitializedObject(fuFields));
+        }
+        SetField(cm, "_partsManager", partsMgr);
+        SetField(cm, "_partsNeedingSets", new List<TPart>());
+        SetField(cm, "_contiguitySets", new List<ContiguousPartsSet<TPart>>());
+        SetField(cm, "_setsByPart", new Dictionary<TPart, ContiguousPartsSet<TPart>>());
+        SetField(cm, "_checkContiguity", true);
+
+        var rules = (PartRules)RuntimeHelpers.GetUninitializedObject(typeof(PartRules));
+        rules.Size = new IntVector2(1, 1);
+        rules.AllowedContiguity = AdjacencyFlags.Sides;
+        SetField(rules, "_orientedAllowedContiguity", Enumerable.Repeat(AdjacencyFlags.Sides, 8).ToArray());
+
+        var partShip = (Ship)RuntimeHelpers.GetUninitializedObject(typeof(Ship));
+        for (int x = 0; x < 3; x++)
+        {
+            var part = (TPart)RuntimeHelpers.GetUninitializedObject(typeof(TPart));
+            SetField(part, "p_ship", partShip);
+            SetField(part, "<Rules>k__BackingField", rules);
+            SetField(part, "<Location>k__BackingField", new IntVector2(x, 0));
+            SetField(part, "_rotFlip", 0);
+            ordered.Add(part);
+            cells[new IntVector2(x, 0)] = part;
+            cm._partsNeedingSets.Add(part);
+        }
+        return cm;
+    }
+
+    private static void SetField(object target, string name, object? value)
+    {
+        for (Type? t = target.GetType(); t != null; t = t.BaseType)
+        {
+            FieldInfo? f = t.GetField(name, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly);
+            if (f != null)
+            {
+                f.SetValue(target, value);
+                return;
+            }
+        }
+        throw new MissingFieldException(target.GetType().FullName, name);
+    }
+
     /// <summary>After a failed Apply rolls back, a later canonical compile forwards nothing.</summary>
     [Fact]
     public void RollBackDisablesForwardingBeforeUnpatching()
@@ -421,6 +578,7 @@ public sealed class SharedGenericRetargetTests
         finally
         {
             harmony.UnpatchAll(TestId);
+            _ = SharedGenericRetarget.RestoreIfUnpatched(target);
         }
         return hits;
     }

@@ -406,7 +406,11 @@ internal static class BeamFrozen
         foreach (FrozenRecord r in s.Records)
         {
             if (r.Kind != Kind.Emit || (r.WorkerRan && r.Outcome == BeamParallel.Outcome.Ready)) continue;
-            if (r.WorkerRan) Stats.WorkerStop(r.Reason);
+            if (r.WorkerRan)
+            {
+                Stats.WorkerStop(r.Reason);
+                r.WorkerRan = false; // result comes from serial fallback, not a worker
+            }
             BeamParallel.RunSerial(r);
             Stats.Serial++;
         }
