@@ -13,7 +13,7 @@ using Xunit;
 
 namespace UnofficialPatch.Tests;
 
-[Collection(nameof(BoundingPointsTests))]
+[Collection("Harmony")]
 public sealed class BoundingPointsTests
 {
     private const string TestId = "morgott.unofficialpatch.tests.boundingpoints";

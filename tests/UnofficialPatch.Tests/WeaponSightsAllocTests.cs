@@ -21,7 +21,7 @@ using Xunit;
 
 namespace UnofficialPatch.Tests;
 
-[Collection(nameof(WeaponSightsAllocTests))]
+[Collection("Harmony")]
 public sealed class WeaponSightsAllocTests
 {
     private const string TestId = "morgott.unofficialpatch.tests.weaponsightsalloc";

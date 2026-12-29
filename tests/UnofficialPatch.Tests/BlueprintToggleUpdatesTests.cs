@@ -23,6 +23,7 @@ using Xunit;
 
 namespace UnofficialPatch.Tests;
 
+[Collection("Harmony")]
 public class BlueprintToggleUpdatesTests : IDisposable
 {
     private const string ForeignId = "performance.tests.foreign-blueprint-updates";
@@ -130,7 +131,7 @@ public class BlueprintToggleUpdatesTests : IDisposable
         // Whatever Harmony created while patching in this process is known.
         Assert.True(Patcher.Apply());
         new Harmony(Patcher.HarmonyId).UnpatchAll(Patcher.HarmonyId);
-        Assert.All(AppDomain.CurrentDomain.GetAssemblies().Where(a => a.IsDynamic && !a.GetName().Name!.StartsWith("UnofficialPatch.Tests", StringComparison.Ordinal) && !ViewDetectTests.IsForeignFixture(a)),
+        Assert.All(AppDomain.CurrentDomain.GetAssemblies().Where(a => a.IsDynamic && !a.GetName().Name!.StartsWith("UnofficialPatch.Tests", StringComparison.Ordinal)),
             a => Assert.True(BlueprintToggleUpdates.IsKnownDynamic(a), a.GetName().Name));
     }
 

@@ -11,6 +11,7 @@ using Xunit;
 
 namespace UnofficialPatch.Tests;
 
+[Collection("Harmony")]
 public sealed class BroadPhaseUnBufferTests
 {
     private const string TestId = "morgott.unofficialpatch.tests.broadphaseunbuffer";

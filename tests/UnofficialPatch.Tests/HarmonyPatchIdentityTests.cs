@@ -7,6 +7,7 @@ using Xunit;
 
 namespace UnofficialPatch.Tests;
 
+[Collection("Harmony")]
 public sealed class HarmonyPatchIdentityTests
 {
     private static MethodInfo First => typeof(HarmonyPatchIdentityTests).GetMethod(nameof(Hook), BindingFlags.Static | BindingFlags.NonPublic)!;

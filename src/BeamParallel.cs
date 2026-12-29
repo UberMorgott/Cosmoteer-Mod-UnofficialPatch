@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Linq;
@@ -9,14 +8,12 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using Cosmoteer;
-using Cosmoteer.Bullets;
-using Cosmoteer.Bullets.Hits;
 using Cosmoteer.Crew;
 using Cosmoteer.Data;
+using Cosmoteer.Factions;
 using Cosmoteer.Game;
 using Cosmoteer.Game.Multiplayer;
 using Cosmoteer.Modes;
-using Cosmoteer.Factions;
 using Cosmoteer.Modes.Career;
 using Cosmoteer.Modes.Creative;
 using Cosmoteer.Modes.Pvp;
@@ -28,23 +25,16 @@ using Cosmoteer.Ships;
 using Cosmoteer.Ships.Blueprints;
 using Cosmoteer.Ships.Commands;
 using Cosmoteer.Ships.Parts;
-using Cosmoteer.Ships.Parts.Colliders;
-using Cosmoteer.Ships.Parts.Defenses;
 using Cosmoteer.Ships.Parts.Logic;
 using Cosmoteer.Ships.Parts.Weapons;
 using Cosmoteer.Simulation;
-using Halfling;
 using Halfling.Geometry;
+using Halfling.Performance;
 using Halfling.Physics2D.Collision;
-using Halfling.Physics2D.Collision.Shapes;
-using Halfling.Physics2D.Common;
-using Halfling.Physics2D.Common.Maths;
 using Halfling.Physics2D.Dynamics;
-using Halfling.Pooling;
 using Halfling.Scene2D;
 using HarmonyLib;
 using V = Halfling.Geometry.Vector2;
-using NV = System.Numerics.Vector2;
 using HitInfo = Cosmoteer.Ships.Parts.Weapons.BeamEmitter.HitInfo;
 using HitObject = Cosmoteer.Ships.Parts.Weapons.BeamEmitter.HitObject;
 using StructuralHitInfo = Cosmoteer.Ships.Parts.Weapons.BeamEmitter.StructuralHitInfo;
@@ -52,13 +42,8 @@ using StructuralHitInfo = Cosmoteer.Ships.Parts.Weapons.BeamEmitter.StructuralHi
 namespace UnofficialPatch;
 
 /// <summary>
-/// Audited beam hit query shared by <see cref="BeamFrozen"/> (worker queries) and <see cref="BeamOwnBodySkip"/> (eligibility
-/// checks): a handwritten copy of <c>BeamEmitter.GetHitInfo</c> lines 1082-1137 (<see cref="Ctx"/>) that reads only frozen
-/// sim state through audited code (own traversal wrappers that check the fixture shape before native Shape.RayCast, own
-/// copies of the hit callbacks using per-record spawn point, target and rule values), writes nothing outside its record,
-/// and stops at any unaudited object (derived crew type, cold shield, unknown shape or user data, missing player state).
-/// Exact SpaceCrew hits are handled (EffectFilter.ValidateHitCrew reads only frozen fields and known player states).
-/// The former speculative replay mode (UNOFFICIAL_PATCH_BEAM_PARALLEL) was removed: no measured gain.
+/// Native pins, eligibility/purity audits, and foreign-patch checks shared by <see cref="BeamOwnBodySkip"/> and
+/// <see cref="ParallelIdleParking"/>.
 /// </summary>
 internal static class BeamParallel
 {
@@ -73,8 +58,6 @@ internal static class BeamParallel
     internal static readonly MethodInfo EmitTarget = typeof(BeamEmitter).GetMethods(All).Single(m => m.Name.EndsWith(".DoEmitBeam", StringComparison.Ordinal));
     internal static readonly MethodInfo EmitBeamsMethod = AccessTools.Method(typeof(WeaponManager), "EmitBeams");
     private static readonly MethodInfo NativeValidateHit = AccessTools.Method(typeof(BeamEmitter), "ValidateHit");
-    internal static readonly AccessTools.FieldRef<BeamEmitter, EventHandler<EventArgs>?> BeamValueChanged = AccessTools.FieldRefAccess<BeamEmitter, EventHandler<EventArgs>?>("e_valueChanged");
-    internal static readonly AccessTools.FieldRef<BeamEmitter, EventHandler<TriggerEventArgs>?> BeamTrigger = AccessTools.FieldRefAccess<BeamEmitter, EventHandler<TriggerEventArgs>?>("HitIntervalElapsed");
 
     /// <summary>Every native method the handwritten query, the replay recomputation and the hooks mirror.</summary>
     internal static IEnumerable<MethodBase> NativeDependencies()
@@ -209,56 +192,60 @@ internal static class BeamParallel
             }
         }
     }
-    // ---------------------------------------------------------------------------------------------------------------------
-    // Records and session
-
-    internal enum Outcome : byte { Pending, Ready, Native, Attenuates }
-
-    internal class Record
+    /// <summary>
+    /// Foreign Harmony patches on the game or Halfling modules disable beam optimizations. The only exemption is the bench's
+    /// phase timing (<see cref="BenchPhaseTiming(KnownLoaderPatches.Registration)"/>): a prefix + finalizer pair on
+    /// FastParallel.For and its wait loop that only reads timestamps.
+    /// </summary>
+    internal static bool Compatible(out string? error)
     {
-        internal BeamEmitter Emitter = null!;
-        internal BeamEmitterRules Rules = null!;
-        internal Part Part = null!;
-        internal Ship Ship = null!;
-        internal SimRoot Sim = null!;
-        internal World World = null!;
-        internal int Order;
-        // Inputs (predicted in native order, compared bit for bit at replay).
-        internal V Spawn;
-        internal Direction Dir;
-        internal bool IsInit;
-        internal float LengthField;
-        internal float EffectsScale;
-        internal ObjectID InitHitObjectId;
-        internal float CurrentRange;
-        internal float InfoLength;
-        internal V SpawnDirVector;
-        internal V PreOffsetEnd;
-        internal V EndPoint;
-        internal V WorldOrigin;
-        internal float RangeValue;
-        internal float? SecondaryWidth;
-        internal Ship? ShipTarget;
-        internal ActionSourcePlayer? ActionSource;
-        internal int SourcePlayer;
-        internal int ShipPlayer;
-        internal int MaxStructuralPenetrations;
-        internal bool Eligible;
-        // Result (written only by the worker that owns the record, read after the join).
-        internal HitInfo Info;
-        internal Outcome Outcome;
-        internal string? Reason;
-        internal long QueryTicks;
-        internal bool Taken;
-        // Frozen mode (BeamFrozen): the BE:1235 attenuation the query met, applied serially in the apply phase.
-        internal IBeamAttenuator? Attenuator;
-        internal Segment AttenuationSegment;
+        try
+        {
+            var view = HarmonyPatchIdentity.ReadRuntimeView();
+            var loader = KnownLoaderPatches.Validate(view.Registrations, view.LoaderModules);
+            error = FirstForeign(view.Registrations, loader.Allows);
+            return error == null;
+        }
+        catch (Exception ex) { error = ex.Message; return false; }
     }
 
-    // ---------------------------------------------------------------------------------------------------------------------
-    // Snapshot (main thread)
+    /// <summary>The first registration on the game or Halfling modules that is neither ours, a validated loader patch nor the bench timing.</summary>
+    internal static string? FirstForeign(IEnumerable<KnownLoaderPatches.Registration> registrations, Func<KnownLoaderPatches.Registration, bool> loaderAllows)
+    {
+        foreach (var registration in registrations)
+        {
+            MethodBase target = registration.Target;
+            if (target.Module != typeof(BeamEmitter).Module && target.Module != typeof(World).Module) continue;
+            if (registration.Owner == Patcher.HarmonyId || loaderAllows(registration) || BenchPhaseTiming(registration)) continue;
+            return "Foreign patch on a beam dependency module: " + KnownLoaderPatches.Describe(registration);
+        }
+        return null;
+    }
 
-    internal static bool SinglePlayer(SimRoot sim) => sim.Game is { } game && game.GetType() == typeof(GameRoot) && RuntimeType(game.NetManager) == typeof(SPManager);
+    /// <summary>Harmony id of E:\DEV\cosmoteer\Bench src/FramePhaseTiming.cs (BENCH_PHASE_TIMING=1).</summary>
+    internal const string BenchPhaseTimingOwner = "morgott.bench.phase-timing";
+    private const string BenchPhaseTimingType = "Bench.FramePhaseTiming";
+    private static readonly MethodInfo FastParallelFor = AccessTools.Method(typeof(FastParallel), nameof(FastParallel.For));
+
+    /// <summary>Exactly the bench phase-timing registrations: owner, target (FastParallel.For or its _WaitUntilFinished local
+    /// function), hook kind and hook method (Bench.FramePhaseTiming.ForPrefix/ForFinalizer/WaitPrefix/WaitFinalizer).</summary>
+    internal static bool BenchPhaseTiming(KnownLoaderPatches.Registration r) => r.InnerMethod == null && BenchPhaseTiming(r.Target, r.Owner, r.HookKind, r.Hook);
+
+    internal static bool BenchPhaseTiming(MethodBase target, string owner, KnownLoaderPatches.Kind kind, MethodInfo hook)
+    {
+        if (owner != BenchPhaseTimingOwner || hook.DeclaringType?.FullName != BenchPhaseTimingType) return false;
+        string prefix;
+        if (SameMethod(target, FastParallelFor)) prefix = "For";
+        else if (target.DeclaringType == typeof(FastParallel) && target.Name.Contains("g___WaitUntilFinished|", StringComparison.Ordinal)) prefix = "Wait";
+        else return false;
+        return kind switch
+        {
+            KnownLoaderPatches.Kind.Prefix => hook.Name == prefix + "Prefix",
+            KnownLoaderPatches.Kind.Finalizer => hook.Name == prefix + "Finalizer",
+            _ => false,
+        };
+    }
+
     /// <summary>Engine annotations say non-null where runtime attachment fields can be null; read the type defensively.</summary>
     private static Type? RuntimeType(object? value) => value?.GetType();
 
@@ -452,51 +439,7 @@ internal static class BeamParallel
     private static bool SafePart([NotNullWhen(true)] Part? part) => Exact<Part>(part) && Exact<PartRules>(part.Rules) &&
         Exact<HashSet<ID<PartCategory>>>(part.Rules.TypeCategories) && SafeSet(part.Rules.TypeCategories);
 
-    /// <summary>Native lines 1055-1079 without the offset draw (read-only on the main thread).</summary>
-    internal static bool Lines1055To1079(BeamEmitter beam, V worldSpawnLoc, Direction worldSpawnDir, float effectsScale,
-        out float currentRange, out float infoLength, out V spawnDirVector, out V endPoint, out V worldOrigin, out Circle? offset)
-    {
-        BeamEmitterRules rules = beam.Rules;
-        currentRange = beam.GetCurrentRange();
-        infoLength = currentRange;
-        if (rules.ClipRangeToTarget)
-        {
-            ITarget? fireTarget = beam.GetFireTarget(checkProhibited: false);
-            if (fireTarget != null && fireTarget.ExistsInSim(beam.Sim))
-            {
-                float value = worldSpawnLoc.DistanceTo(fireTarget.DetWorldCenter);
-                infoLength = Mathx.Min(infoLength, value);
-            }
-        }
-        spawnDirVector = V.FromAngle(worldSpawnDir);
-        endPoint = worldSpawnLoc + spawnDirVector * infoLength;
-        worldOrigin = rules.AntiPhasingRaycastDistance > 0f ? worldSpawnLoc - spawnDirVector * rules.AntiPhasingRaycastDistance : worldSpawnLoc;
-        offset = null;
-        if (rules.RandomOffsetRadius.HasValue)
-        {
-            float t = Mathx.InverseLerp(0f, currentRange, infoLength);
-            float radius = Mathx.Lerp(rules.RandomOffsetRadius.Value.Min.GetValue(beam.Part, effectsScale), rules.RandomOffsetRadius.Value.Max.GetValue(beam.Part, effectsScale), t);
-            offset = new Circle(in endPoint, radius);
-        }
-        return true;
-    }
-
-    /// <summary>Values the native query reads from rules, targets and the sim while it runs (main thread).</summary>
-    internal static bool ReadQueryValues(BeamEmitter beam, float effectsScale, out float range, out float? secondaryWidth, out Ship? target,
-        out ActionSourcePlayer? source, out int sourcePlayer, out int shipPlayer, out int maxPenetrations)
-    {
-        BeamEmitterRules rules = beam.Rules;
-        range = rules.Range.GetValue(beam.Part, effectsScale);
-        secondaryWidth = rules.SecondaryWidth?.GetValue(beam.Part, effectsScale);
-        target = beam.GetShipTarget(checkProhibited: true);
-        source = beam.Sim!.CurrentActionSourcePlayer;
-        shipPlayer = beam.Ship!.Metadata.PlayerIndex;
-        sourcePlayer = source?.PlayerId ?? shipPlayer;
-        maxPenetrations = rules.HitStructural?.MaxStructuralPenetrations ?? int.MaxValue;
-        return target == null || target.GetType() == typeof(Ship);
-    }
-
-    /// <summary>Exact audited shapes of everything the worker query reads that is fixed per beam.</summary>
+    /// <summary>Exact audited shapes of everything the beam eligibility check reads that is fixed per beam.</summary>
     internal static bool StaticEligible(BeamEmitter beam, [NotNullWhen(false)] out string? why)
     {
         BeamEmitterRules rules = beam.Rules;
@@ -511,7 +454,7 @@ internal static class BeamParallel
         else if (!PlayerKnown(beam.Sim!, beam.Ship.Metadata.PlayerIndex) || !PlayerKnown(beam.Sim!, beam.Sim!.CurrentActionSourcePlayer?.PlayerId ?? beam.Ship.Metadata.PlayerIndex)) why = "player state";
         return why == null;
     }
-    internal static bool SameMethod(MethodInfo a, MethodInfo b) => a.MetadataToken == b.MetadataToken && a.Module == b.Module;
+    internal static bool SameMethod(MethodBase a, MethodBase b) => a.MetadataToken == b.MetadataToken && a.Module == b.Module;
     private static bool NativeCallback(Delegate? callback, MethodInfo method, object target) =>
         callback is { HasSingleTarget: true } && ReferenceEquals(callback.Target, target) && SameMethod(callback.Method, method);
     private static bool SafeSet(HashSet<ID<PartCategory>>? set) => set == null ||
@@ -553,673 +496,4 @@ internal static class BeamParallel
     private static bool SameStructural(StructuralHitInfo a, StructuralHitInfo b) => ReferenceEquals(a.Part, b.Part) && ReferenceEquals(a.Collider, b.Collider) &&
         Same(a.WorldPoint, b.WorldPoint) && Same(a.WorldNormal, b.WorldNormal);
     private static bool Same(V a, V b) => Same(a.X, b.X) && Same(a.Y, b.Y);
-
-    // ---------------------------------------------------------------------------------------------------------------------
-    // Worker query (any thread). Reads frozen state only; writes only its record and its own thread's context.
-
-    /// <summary>Guarded worker run. <paramref name="frozen"/>: an attenuation is recorded on the record (BeamFrozen) instead of stopping.</summary>
-    internal static void Run(Record r, bool frozen)
-    {
-        long start = Stopwatch.GetTimestamp();
-        Ctx c = Ctx.Current;
-        try
-        {
-            c.Rec = r; c.Abort = null; c.Frozen = frozen; r.Attenuator = null;
-            r.Outcome = c.Query(out r.Info);
-            if (r.Outcome != Outcome.Ready) { r.Reason = c.Abort ?? r.Reason; r.Info.Dispose(); r.Info = default; r.Attenuator = null; }
-        }
-        catch (Exception ex)
-        {
-            r.Info.Dispose(); r.Info = default; r.Attenuator = null;
-            r.Outcome = Outcome.Native; r.Reason = "exception " + ex.GetType().Name;
-        }
-        finally { c.Release(); } // no scene object stays reachable from worker thread-local state
-        r.QueryTicks = Stopwatch.GetTimestamp() - start;
-    }
-
-    /// <summary>
-    /// BeamFrozen serial query (main thread only, after the worker join): the same query with every worker guard off, so unknown
-    /// shapes, filters, crew types, cold shield caches and missing players take the native paths. Exceptions propagate as native ones.
-    /// </summary>
-    internal static void RunSerial(Record r)
-    {
-        long start = Stopwatch.GetTimestamp();
-        Ctx c = Ctx.Current;
-        r.Info.Dispose(); r.Info = default; r.Attenuator = null; r.Reason = null;
-        try
-        {
-            c.Rec = r; c.Abort = null; c.Frozen = true; c.Serial = true;
-            r.Outcome = c.Query(out r.Info);
-            if (r.Outcome != Outcome.Ready) throw new InvalidOperationException("Beam frozen serial query stopped: " + c.Abort);
-        }
-        finally { c.Release(); }
-        r.QueryTicks += Stopwatch.GetTimestamp() - start;
-    }
-
-    internal sealed class Ctx
-    {
-        [ThreadStatic] private static Ctx? _current;
-        internal static Ctx Current => _current ??= new Ctx();
-        internal Record Rec = null!;
-        internal string? Abort;
-        /// <summary>BeamFrozen: record the BE:1235 attenuation and continue as native instead of stopping.</summary>
-        internal bool Frozen;
-        /// <summary>BeamFrozen serial path (main thread): no worker guard; unknown objects take the native paths.</summary>
-        internal bool Serial;
-        private readonly Func<RayCastInput, Category, int, object, float> _broad, _fixturePhase;
-        private readonly Func<Fixture, V, bool> _pointTest;
-        private bool _data;
-        private Fixture? _hitFixture;
-        private V _hitPoint, _hitNormal;
-        private HitObject _hitData;
-        private Ctx() { _broad = Broad; _fixturePhase = FixturePhase; _pointTest = PointTest; }
-
-        /// <summary>The first stop reason wins; the record then runs natively and invalidates every later record.</summary>
-        private float Fail(string reason) { Abort ??= reason; return 0f; }
-        internal void Release() { Rec = null!; Abort = null; Frozen = false; Serial = false; _hitFixture = null; _hitData = default; _hitPoint = default; _hitNormal = default; }
-        /// <summary>BeamEmitter.ValidatePointTest (BE:1369-1377).</summary>
-        private bool PointTest(Fixture fixture, V worldPoint)
-        {
-            NV point = worldPoint;
-            return fixture.TestPoint(ref point) && ValidateHit(fixture, worldPoint);
-        }
-        internal bool Holds => RuntimeType(Rec) != null || _hitFixture != null || _hitData.Part != null || _hitData.Shield != null || _hitData.Collider != null || _hitData.Crew != null || _hitData.Attenuator != null;
-        private static bool ShapeOk(Fixture? fixture)
-        {
-            Type? shape = RuntimeType(fixture?.Shape);
-            return fixture?.GetType() == typeof(Fixture) && (shape == typeof(PolygonShape) || shape == typeof(CircleShape) || shape == typeof(EdgeShape));
-        }
-
-        /// <summary>World.RayCastCallbackBroadPhaseWrapper (World.cs:270-290) with the shape checked before native Shape.RayCast.</summary>
-        private float Broad(RayCastInput rayCastInput, Category categories, int proxyId, object userData)
-        {
-            if (Abort != null) return 0f;
-            BodyFixtureProxy proxy = Rec.World.ContactManager.BroadPhase.GetProxy(proxyId);
-            if (proxy.Fixture != null)
-            {
-                Fixture fixture = proxy.Fixture;
-                if (!Serial && (!ShapeOk(fixture) || fixture.Body?.GetType() != typeof(Body))) return Fail("shape");
-                int childIndex = proxy.ChildIndex;
-                if (fixture.RayCast(out RayCastOutput output, ref rayCastInput, childIndex))
-                {
-                    float fraction = output.Fraction;
-                    NV arg = (1f - fraction) * rayCastInput.Point1 + fraction * rayCastInput.Point2;
-                    return Callback(fixture, arg, output.Normal, fraction);
-                }
-                return rayCastInput.MaxFraction;
-            }
-            Body body = proxy.Body;
-            if (!Serial && (body?.GetType() != typeof(Body) || body.FixtureTree?.GetType() != typeof(DynamicTree<BodyFixtureProxy>))) return Fail("body tree");
-            rayCastInput.Point1 = Transform.Divide(rayCastInput.Point1, ref body._xf);
-            rayCastInput.Point2 = Transform.Divide(rayCastInput.Point2, ref body._xf);
-            body.FixtureTree!.RayCast(_fixturePhase, ref rayCastInput, categories, out float maxFraction, body);
-            return maxFraction;
-        }
-
-        /// <summary>World.RayCastCallbackFixturePhaseWrapper (World.cs:292-308) with the shape checked before native Shape.RayCast.</summary>
-        private float FixturePhase(RayCastInput rayCastInput, Category category, int proxyId, object userData)
-        {
-            if (Abort != null) return 0f;
-            Body body = (Body)userData;
-            BodyFixtureProxy userData2 = body.FixtureTree!.GetUserData(proxyId);
-            Fixture fixture = userData2.Fixture;
-            if (!Serial && !ShapeOk(fixture)) return Fail("shape");
-            int childIndex = userData2.ChildIndex;
-            Transform transform = Transform.Identity;
-            if (fixture.Shape.RayCast(out RayCastOutput output, ref rayCastInput, ref transform, childIndex))
-            {
-                float fraction = output.Fraction;
-                NV left = (1f - fraction) * rayCastInput.Point1 + fraction * rayCastInput.Point2;
-                left = Transform.Multiply(left, ref body._xf);
-                NV arg = Complex.Multiply(output.Normal, ref body._xf.q);
-                return Callback(fixture, left, arg, fraction);
-            }
-            return rayCastInput.MaxFraction;
-        }
-
-        /// <summary>The PhysicsExtensions.RayCastFirst lambdas (PhysicsExtensions.cs:87-97, 114-126).</summary>
-        private float Callback(Fixture fixture, NV point, NV normal, float fraction)
-        {
-            if (!_data)
-            {
-                bool accepted = ValidateHit(fixture, point);
-                if (Abort != null) return 0f;
-                if (accepted)
-                {
-                    _hitFixture = fixture; _hitNormal = normal; _hitPoint = point;
-                    return fraction;
-                }
-                return -1f;
-            }
-            (bool flag, HitObject obj) = ValidateSecondaryHit(fixture, point);
-            if (Abort != null) return 0f;
-            if (flag)
-            {
-                _hitFixture = fixture; _hitNormal = normal; _hitPoint = point; _hitData = obj;
-                return fraction;
-            }
-            return -1f;
-        }
-
-        /// <summary>World.RayCast (World.cs:1150-1160) through PhysicsExtensions.RayCastFirst.</summary>
-        private void Cast(V start, V end, Category categories, float radius, bool data)
-        {
-            _data = data; _hitFixture = null; _hitPoint = V.Zero; _hitNormal = V.Zero; _hitData = default;
-            RayCastInput input = default;
-            input.MaxFraction = 1f;
-            input.Point1 = start;
-            input.Point2 = end;
-            input.Radius = radius;
-            Rec.World.ContactManager.BroadPhase.RayCast(_broad, ref input, categories, out _, null!);
-        }
-
-        // --- BeamEmitter.cs:1426-1541 with per-record spawn point, target and source player -------------------------
-
-        private bool ShipOk(Ship? ship) => Serial || (RuntimeType(ship) == typeof(Ship) && RuntimeType(ship!.Metadata) != null && RuntimeType(ship.Physics) == typeof(ShipPhysics) &&
-            PlayerKnown(Rec.Sim, ship.Metadata.PlayerIndex));
-        /// <summary>
-        /// ValidateShieldHit reads ArcAngle/ArcRadius (lazy caches, ArcShield.cs:143-171) and the chained RulesLocation/RulesRotation
-        /// (lazy caches, ChainablePartComponent.cs:46-76). A cold cache would be written on a worker: that beam runs natively.
-        /// </summary>
-        internal static bool ShieldWarm(ArcShield shield) => shield._cachedArcAngle.HasValue && shield._cachedArcRadius.HasValue && shield._hasRulesLoc && shield._hasRulesRot;
-        private void StopShield(ArcShield shield) => Fail(shield.GetType() == typeof(ArcShield) && !ShieldWarm(shield) ? "cold shield" : "shield");
-        private void StopShip(Ship? ship) => Fail(RuntimeType(ship) == typeof(Ship) ? "player" : "hit ship");
-        private bool ShieldOk(ArcShield shield) => Serial || (shield.GetType() == typeof(ArcShield) && ShieldWarm(shield) && (shield.Ship == null || ShipOk(shield.Ship)));
-
-        /// <summary>
-        /// Everything EffectFilter.ValidateHitCrew (EffectFilter.cs:444-467) reads before the native call, in its branch order:
-        /// crew.Sim, the Crew flag, Soul.HomeShip, HomeShip.ExistsInSim (Ship.cs:1387, Parts.Count), then either the ship
-        /// allegiance (ValidateAllegiance(Ship...), the same reads as a ship hit: ShipOk) or the player allegiance
-        /// (ValidateAllegiance(SimRoot...) :557-572: Mode.CanDamage/AreEnemies, which add a missing player state: PlayerKnown).
-        /// The source player of every caller is r.ShipPlayer or r.SourcePlayer, both checked at snapshot. Plain field and
-        /// auto-property reads only; derived crew, soul or filter types stop.
-        /// </summary>
-        private string? CrewStop(SpaceCrew crew, EffectFilter? filter)
-        {
-            if (Serial) return null;
-            if (RuntimeType(crew) != typeof(SpaceCrew)) return "crew type";
-            if (RuntimeType(filter) != typeof(EffectFilter)) return "crew filter";
-            SimRoot? sim = crew.Sim;
-            if (sim == null || !filter!.Crew) return null; // native returns false before any other read
-            if (!ReferenceEquals(sim, Rec.Sim) || RuntimeType(crew.Soul) != typeof(CrewSoul)) return "crew sim";
-            Ship? home = crew.Soul.HomeShip;
-            if (home != null)
-            {
-                if (RuntimeType(home) != typeof(Ship) || RuntimeType(home.Parts) != typeof(PartsManager)) return "crew home";
-                if (home.ExistsInSim(sim)) return ShipOk(home) ? null : "crew home";
-            }
-            return PlayerKnown(sim, crew.Soul.PlayerIndex) ? null : "crew player";
-        }
-        private bool CrewOk(SpaceCrew crew, EffectFilter? filter)
-        {
-            string? stop = CrewStop(crew, filter);
-            if (stop == null) return true;
-            Fail(stop);
-            return false;
-        }
-
-        private bool ValidateHit(Fixture fixture, V worldPoint)
-        {
-            Record r = Rec;
-            if (fixture.UserData is ArcShield arcShield)
-            {
-                if (!ShieldOk(arcShield)) { StopShield(arcShield); return false; }
-                if (r.Rules.ShieldCollisions.ValidateHitShield(arcShield, r.Ship, null, r.ShipTarget))
-                {
-                    return arcShield.ValidateShieldHit(worldPoint, (worldPoint - r.Spawn) * 10000f);
-                }
-                return false;
-            }
-            object? userData = fixture.Body?.UserData;
-            if (!(userData is Ship hitShip))
-            {
-                if (!(userData is SpaceCrew))
-                {
-                    if (userData is BulletData bulletData && (Serial || bulletData.GetType() == typeof(BulletData)))
-                    {
-                        if (bulletData.BeamAttenuator is BulletComponent bulletComponent)
-                        {
-                            if (!Serial && (bulletComponent.GetType() != typeof(BulletVolumeHit) || !BulletOk(bulletComponent.Bullet))) { Fail("bullet"); return false; }
-                            return r.Rules.AttenuatorCollisions.ValidateHitBullet(bulletComponent.Bullet, r.Ship);
-                        }
-                        if (!Serial && bulletData.BeamAttenuator != null) { Fail("attenuator"); return false; }
-                        return true;
-                    }
-                    if (Serial) throw new NotSupportedException(); // BE:1449
-                    Fail("user data"); // native throws NotSupportedException
-                    return false;
-                }
-                var hitCrew = (SpaceCrew)userData;
-                if (!CrewOk(hitCrew, r.Rules.CrewCollisions)) return false;
-                return r.Rules.CrewCollisions.ValidateHitCrew(hitCrew, r.Ship, null, r.ShipTarget);
-            }
-            if (!ShipOk(hitShip)) { StopShip(hitShip); return false; }
-            return IsShipHitValid(hitShip, fixture);
-        }
-
-        private bool BulletOk(Bullet? bullet) => bullet?.GetType() == typeof(Bullet) &&
-            (bullet.SourceShip == null || (ShipOk(bullet.SourceShip) && (bullet.TargetShip == null || bullet.TargetShip.GetType() == typeof(Ship))));
-
-        private bool IsShipHitValid(Ship hitShip, Fixture hitFixture)
-        {
-            BeamEmitterRules rules = Rec.Rules;
-            if (!rules.FriendlyShipLowCollisions && _IsFixtureLow() && !_CanDamageShip())
-            {
-                return false;
-            }
-            if (!rules.FriendlyShipHighCollisions && _IsFixtureHigh() && !_CanDamageShip())
-            {
-                return false;
-            }
-            if (!rules.NonFriendlyShipLowCollisions && _IsFixtureLow() && _CanDamageShip())
-            {
-                return false;
-            }
-            if (!rules.NonFriendlyShipHighCollisions && _IsFixtureHigh() && _CanDamageShip())
-            {
-                return false;
-            }
-            if (_IsStructural() && rules.PenetratesStructure && !hitShip.CanBeDamagedBy(Rec.Ship, Rec.ShipTarget, HealthType.Structural))
-            {
-                return false;
-            }
-            return true;
-            bool _CanDamageShip() => hitShip.CanBeDamagedBy(Rec.Ship, _GetNonSourceShipTarget(), HealthType.Structural);
-            Ship? _GetNonSourceShipTarget()
-            {
-                Ship? shipTarget = Rec.ShipTarget;
-                if (shipTarget == Rec.Ship)
-                {
-                    return null;
-                }
-                return shipTarget;
-            }
-            bool _IsFixtureHigh() => hitFixture.CollisionCategories.HasFlag(Category.Cat5);
-            bool _IsFixtureLow() => hitFixture.CollisionCategories.HasFlag(Category.Cat4);
-            bool _IsStructural() => hitFixture.CollisionCategories.HasFlag(Category.Cat3);
-        }
-
-        private (bool, HitObject) ValidateSecondaryHit(Fixture fixture, V worldPoint)
-        {
-            Record r = Rec;
-            if (fixture.UserData is ArcShield arcShield)
-            {
-                if (!ShieldOk(arcShield)) { StopShield(arcShield); return (false, default); }
-                bool flag = r.Rules.SecondaryFilter.ValidateHitShield(arcShield, r.Ship, null, r.ShipTarget) && arcShield.ValidateShieldHit(worldPoint, (worldPoint - r.Spawn) * 10000f);
-                return (flag, flag ? new HitObject(null, null, arcShield, null, null) : default);
-            }
-            object? userData = fixture.Body?.UserData;
-            if (!(userData is SpaceCrew))
-            {
-                if (userData is Ship hitShip)
-                {
-                    if (!ShipOk(hitShip)) { StopShip(hitShip); return (false, default); }
-                    if (!IsShipHitValid(hitShip, fixture) || !r.Rules.SecondaryFilter.ValidateHitShip(hitShip, r.Ship, r.SourcePlayer, r.ShipTarget) || !_FilterHitPart(hitShip, out Part? hitPart, out BaseCollider? hitCollider))
-                    {
-                        return (false, default);
-                    }
-                    return (true, new HitObject(hitPart, hitCollider, null, null, null));
-                }
-                if (Serial) throw new NotSupportedException(); // BE:1524
-                Fail("user data"); // native throws NotSupportedException
-                return (false, default);
-            }
-            var spaceCrew = (SpaceCrew)userData;
-            if (!CrewOk(spaceCrew, r.Rules.SecondaryFilter)) return (false, default);
-            bool flag2 = r.Rules.SecondaryFilter.ValidateHitCrew(spaceCrew, r.Ship, r.SourcePlayer, r.ShipTarget);
-            return (flag2, flag2 ? new HitObject(null, null, null, spaceCrew, null) : default);
-            bool _FilterHitPart(Ship ship, [NotNullWhen(true)] out Part? reference, out BaseCollider? hitCollider2)
-            {
-                reference = ship.Physics.GetContactPart(fixture, worldPoint, out hitCollider2);
-                return r.Rules.SecondaryFilter.ValidateHitPart(reference);
-            }
-        }
-
-        // --- BeamEmitter.cs:1379-1421 -----------------------------------------------------------------------------
-
-        private (Fixture? Fixture, V WorldPoint, V WorldNormal) DoOperationalRaycast(V worldOrigin, V endPoint, float radius)
-        {
-            Category category = Category.Cat2 | Category.Cat9;
-            if (Rec.Rules.CrewCollisions.AffectsCrew)
-            {
-                category |= Category.Cat10;
-            }
-            if (Rec.Rules.AttenuationLimit != null)
-            {
-                category |= Category.Cat12;
-            }
-            Cast(worldOrigin, endPoint, category, radius, data: false);
-            return (_hitFixture, _hitPoint, _hitNormal);
-        }
-
-        private (Fixture? Fixture, V WorldPoint, V WorldNormal) DoStructuralRaycast(V worldOrigin, V endPoint, float radius)
-        {
-            Cast(worldOrigin, endPoint, Category.Cat3, radius, data: false);
-            return (_hitFixture, _hitPoint, _hitNormal);
-        }
-
-        private ((Fixture? Fixture, V WorldPoint, V WorldNormal) HitResult, HitObject HitObject) DoSecondaryRaycast(V worldOrigin, V endPoint, float radius)
-        {
-            EffectFilter filter = Rec.Rules.SecondaryFilter;
-            Category category = Category.None;
-            if (filter.OperationalHealth)
-            {
-                category |= Category.Cat2;
-            }
-            if (filter.StructuralHealth)
-            {
-                category |= Category.Cat3;
-            }
-            if (filter.Shields)
-            {
-                category |= Category.Cat9;
-            }
-            if (filter.Crew)
-            {
-                category |= Category.Cat10;
-            }
-            Cast(worldOrigin, endPoint, category, radius, data: true);
-            return ((_hitFixture, _hitPoint, _hitNormal), _hitData);
-        }
-
-        // --- BeamEmitter.cs:1082-1353 (GetHitInfo after line 1081; the overlap test branch runs in Serial mode only) ---
-
-        internal Outcome Query(out HitInfo info)
-        {
-            Record r = Rec;
-            BeamEmitterRules rules = r.Rules;
-            V worldSpawnLoc = r.Spawn;
-            Direction worldSpawnDir = r.Dir;
-            float length = r.IsInit ? r.CurrentRange : r.LengthField;
-            V spawnDirVector = r.SpawnDirVector;
-            V worldOrigin = r.WorldOrigin;
-            info = new HitInfo { Length = r.InfoLength, EndPoint = r.EndPoint };
-            if (rules.ColliderOverlapTest)
-            {
-                // BE:1082-1095 (BeamFrozen serial path only: TestPointFirst uses PhysicsExtensions' static scratch).
-                if (!Serial) { Fail("collider overlap test"); return Outcome.Native; }
-                Category pointCategory = Category.Cat2 | Category.Cat9;
-                if (rules.CrewCollisions.AffectsCrew) pointCategory |= Category.Cat10;
-                if (rules.AttenuationLimit != null) pointCategory |= Category.Cat12;
-                Fixture? pointHit = r.World.TestPointFirst(worldSpawnLoc, pointCategory, _pointTest);
-                if (pointHit != null)
-                {
-                    info.Operational.WorldPoint = worldSpawnLoc;
-                    info.Operational.WorldNormal = -spawnDirVector;
-                    info.Length = 0f;
-                    info.EndPoint = worldSpawnLoc;
-                    if (_SetOperationalAttenuationInfo(pointHit)) return Outcome.Attenuates;
-                    info.Operational.Hit = _GetOperationalHitObject(0f, worldSpawnLoc, pointHit);
-                    return Outcome.Ready;
-                }
-            }
-            float radius2 = rules.Width / 2f;
-            (Fixture? Fixture, V WorldPoint, V WorldNormal) operationalRaycast = DoOperationalRaycast(worldOrigin, info.EndPoint, radius2);
-            if (Abort != null) return Outcome.Native;
-            if (_WasEmitterBlocked())
-            {
-                operationalRaycast.WorldPoint = worldSpawnLoc;
-                return _SetOperationalInfo(ref info, 0f) ? Outcome.Attenuates : Abort != null ? Outcome.Native : Outcome.Ready;
-            }
-            float operationalDistance = operationalRaycast.Fixture != null ? worldSpawnLoc.DistanceTo(operationalRaycast.WorldPoint) : float.PositiveInfinity;
-            if (operationalRaycast.Fixture != null)
-            {
-                info.EndPoint = operationalRaycast.WorldPoint;
-                info.Length = operationalDistance;
-            }
-            (Fixture? Fixture, V WorldPoint, V WorldNormal) structuralRaycast = DoStructuralRaycast(worldSpawnLoc, info.EndPoint, radius2);
-            if (Abort != null) return Outcome.Native;
-            float structuralDistance = structuralRaycast.Fixture != null ? worldSpawnLoc.DistanceTo(structuralRaycast.WorldPoint) : float.PositiveInfinity;
-            bool secondary = _TryGetSecondaryInfo(ref info);
-            if (Abort != null) return Outcome.Native;
-            if (secondary)
-            {
-                return Outcome.Ready;
-            }
-            if (structuralRaycast.Fixture != null)
-            {
-                _SetStructuralInfo(ref info);
-                if (Abort != null) return Outcome.Native;
-                if (!rules.PenetratesStructure)
-                {
-                    _OverwriteInfoWithStructuralHit(ref info);
-                    return Outcome.Ready;
-                }
-                _CollectAllStructuralHits(ref info);
-            }
-            if (operationalRaycast.Fixture != null)
-            {
-                if (_SetOperationalInfo(ref info, operationalDistance)) return Outcome.Attenuates;
-                if (Abort != null) return Outcome.Native;
-            }
-            if (rules.KeepLengthWhenHitNothing && _HitNothing(ref info))
-            {
-                info.Length = length;
-                info.EndPoint = worldSpawnLoc + V.FromAngle(worldSpawnDir) * info.Length;
-            }
-            return Outcome.Ready;
-
-            void _CollectAllStructuralHits(ref HitInfo info)
-            {
-                info.AllStructuralHits = TempList<StructuralHitInfo>.Alloc();
-                if (!(structuralRaycast.Fixture?.Body?.UserData is Ship ship))
-                {
-                    return;
-                }
-                Segment segment = new Segment(ship.DetTransformPointFromWorld(structuralRaycast.WorldPoint), ship.DetTransformPointFromWorld(info.EndPoint));
-                using TempList<IntVector2> tempList = TempList<IntVector2>.Alloc();
-                segment.Raytrace(tempList);
-                foreach (IntVector2 item in tempList)
-                {
-                    IntVector2 v = item;
-                    if (info.AllStructuralHits.Count >= r.MaxStructuralPenetrations)
-                    {
-                        break;
-                    }
-                    Part? part = ship.Parts[v];
-                    if (part != null && part.Rules.HealthType == HealthType.Structural)
-                    {
-                        V cell = v; // native: (Vector2)v
-                        V point = segment.FindClosestPoint(cell + V.Half);
-                        V point2 = ship.DetTransformPointToWorld(point);
-                        float dist = worldSpawnLoc.DistanceTo(in point2);
-                        V worldNormal = (worldSpawnLoc - point2).Normalize();
-                        if (_ValidateHitObject(ship, dist))
-                        {
-                            info.AllStructuralHits.Add(new StructuralHitInfo(part, null, point2, worldNormal));
-                        }
-                    }
-                }
-            }
-            HitObject _GetOperationalHitObject(float distance, V hitWorldPoint, Fixture? fixture2)
-            {
-                if (fixture2 == null)
-                {
-                    return default;
-                }
-                if (fixture2.UserData is SpaceCrew spaceCrew)
-                {
-                    // _ValidateHitObject reads SimNode.Sim and SimObject.UniqueID only (non-virtual).
-                    if (!Serial && RuntimeType(spaceCrew) != typeof(SpaceCrew)) { Fail("crew type"); return default; }
-                    if (_ValidateHitObject(spaceCrew, distance)) return new HitObject(null, null, null, spaceCrew, null);
-                }
-                if (!(fixture2.Body?.UserData is Ship ship) || !_ValidateHitObject(ship, distance))
-                {
-                    return default;
-                }
-                if (fixture2.UserData is ArcShield { IsOperational: not false } arcShield)
-                {
-                    return new HitObject(null, null, arcShield, null, null);
-                }
-                Part? contactPart = ship.Physics.GetContactPart(fixture2, hitWorldPoint, out BaseCollider? hitCollider);
-                return new HitObject(contactPart, hitCollider, null, null, null);
-            }
-            bool _HitNothing(ref HitInfo info)
-            {
-                if (!info.Operational.Hit.HasObject())
-                {
-                    return info.Structural.Part == null;
-                }
-                return false;
-            }
-            bool _IsSecondaryOverridden()
-            {
-                EffectFilter? secondaryOverrideFilter = rules.SecondaryOverrideFilter;
-                if (secondaryOverrideFilter == null)
-                {
-                    return false;
-                }
-                HitObject hitObject = _GetOperationalHitObject(operationalDistance, operationalRaycast.WorldPoint, operationalRaycast.Fixture);
-                if (Abort != null) return false;
-                if (hitObject.Part != null)
-                {
-                    if (hitObject.Part.Ship != null && !ShipOk(hitObject.Part.Ship)) { StopShip(hitObject.Part.Ship); return false; }
-                    return secondaryOverrideFilter.ValidateHitShipAndPart(hitObject.Part.Ship, hitObject.Part, r.Ship, r.ShipPlayer, r.ShipTarget);
-                }
-                if (hitObject.Shield != null)
-                {
-                    if (!ShieldOk(hitObject.Shield)) { StopShield(hitObject.Shield); return false; }
-                    return secondaryOverrideFilter.ValidateHitShield(hitObject.Shield, r.Ship, r.ShipPlayer, r.ShipTarget);
-                }
-                if (hitObject.Crew != null)
-                {
-                    if (!CrewOk(hitObject.Crew, secondaryOverrideFilter)) return false;
-                    return secondaryOverrideFilter.ValidateHitCrew(hitObject.Crew, r.Ship, r.ShipPlayer, r.ShipTarget);
-                }
-                return false;
-            }
-            void _OverwriteInfoWithStructuralHit(ref HitInfo info)
-            {
-                info.Operational = default;
-                info.EndPoint = structuralRaycast.WorldPoint;
-                info.Length = structuralDistance;
-            }
-            // True: the native code would attenuate a bullet here (line 1235); the record is never replayed.
-            // Frozen: the attenuation (attenuator, Segment(spawn, initialBeamEnd)) is recorded and the query continues as native;
-            // the attenuator HitObject set at BE:1236 is overwritten by the caller exactly as at BE:1092/1250.
-            bool _SetOperationalAttenuationInfo(Fixture fixture2)
-            {
-                if (rules.AttenuationLimit == null || fixture2.Body?.UserData is not BulletData bulletData || bulletData.BeamAttenuator == null) return false;
-                if (!Frozen) return true;
-                r.Attenuator = bulletData.BeamAttenuator;
-                r.AttenuationSegment = new Segment(in worldSpawnLoc, in r.EndPoint);
-                return false;
-            }
-            bool _SetOperationalInfo(ref HitInfo info, float distance)
-            {
-                Fixture? fixture2 = operationalRaycast.Fixture;
-                if (fixture2 != null)
-                {
-                    info.Operational.WorldPoint = operationalRaycast.WorldPoint;
-                    info.Operational.WorldNormal = operationalRaycast.WorldNormal;
-                    info.Length = distance;
-                    info.EndPoint = operationalRaycast.WorldPoint;
-                    if (_SetOperationalAttenuationInfo(fixture2)) return true;
-                    info.Operational.Hit = _GetOperationalHitObject(distance, operationalRaycast.WorldPoint, fixture2);
-                }
-                return false;
-            }
-            void _SetStructuralInfo(ref HitInfo info)
-            {
-                Fixture? fixture2 = structuralRaycast.Fixture;
-                if (fixture2 != null)
-                {
-                    StructuralHitInfo? structuralHitInfo = _TryGetStructuralHitInfo(fixture2, structuralRaycast.WorldPoint, structuralRaycast.WorldNormal, structuralDistance);
-                    if (structuralHitInfo.HasValue)
-                    {
-                        info.Structural = structuralHitInfo.Value;
-                    }
-                }
-            }
-            bool _TryGetSecondaryInfo(ref HitInfo info)
-            {
-                float? num = r.SecondaryWidth;
-                ((Fixture? Fixture, V WorldPoint, V WorldNormal) HitResult, HitObject HitObject) raycastHitInfo;
-                float num2;
-                if (num.HasValue)
-                {
-                    float valueOrDefault = num.GetValueOrDefault();
-                    if (!(valueOrDefault <= 0f))
-                    {
-                        bool overridden = _IsSecondaryOverridden();
-                        if (Abort != null || overridden)
-                        {
-                            return false;
-                        }
-                        raycastHitInfo = DoSecondaryRaycast(worldSpawnLoc, info.EndPoint, valueOrDefault / 2f);
-                        if (Abort != null || raycastHitInfo.HitResult.Fixture == null)
-                        {
-                            return false;
-                        }
-                        num2 = worldSpawnLoc.DistanceTo(raycastHitInfo.HitResult.WorldPoint);
-                        if (num2 > operationalDistance)
-                        {
-                            return false;
-                        }
-                        if (structuralDistance < num2)
-                        {
-                            _SetStructuralInfo(ref info);
-                            if (rules.PenetratesStructure)
-                            {
-                                Part? part = raycastHitInfo.HitObject.Part;
-                                if (part == null || part.Rules.HealthType != HealthType.Structural)
-                                {
-                                    goto IL_0102;
-                                }
-                            }
-                            _OverwriteInfoWithStructuralHit(ref info);
-                            return true;
-                        }
-                        goto IL_0102;
-                    }
-                }
-                return false;
-            IL_0102:
-                info.Operational.WorldPoint = raycastHitInfo.HitResult.WorldPoint;
-                info.Operational.WorldNormal = raycastHitInfo.HitResult.WorldNormal;
-                info.Length = num2;
-                info.EndPoint = raycastHitInfo.HitResult.WorldPoint;
-                info.Operational.Hit = raycastHitInfo.HitObject;
-                return true;
-            }
-            StructuralHitInfo? _TryGetStructuralHitInfo(Fixture fixture2, V hitPoint, V hitNormal, float hitDistance)
-            {
-                if (!(fixture2.Body?.UserData is Ship ship))
-                {
-                    return null;
-                }
-                if (!_ValidateHitObject(ship, hitDistance))
-                {
-                    return null;
-                }
-                Part? contactPart = ship.Physics.GetContactPart(fixture2, hitPoint, out BaseCollider? hitCollider);
-                if (contactPart == null)
-                {
-                    return null;
-                }
-                return new StructuralHitInfo(contactPart, hitCollider, hitPoint, hitNormal);
-            }
-            bool _ValidateHitObject(SimObject obj, float dist)
-            {
-                if (obj.Sim == r.Sim)
-                {
-                    if (!(r.InitHitObjectId == obj.UniqueID))
-                    {
-                        return dist <= r.RangeValue;
-                    }
-                    return true;
-                }
-                return false;
-            }
-            bool _WasEmitterBlocked()
-            {
-                if (rules.AntiPhasingRaycastDistance <= 0f || operationalRaycast.Fixture == null)
-                {
-                    return false;
-                }
-                V v = operationalRaycast.WorldPoint - worldSpawnLoc;
-                return spawnDirVector.Dot(in v) < 0f;
-            }
-        }
-    }
 }

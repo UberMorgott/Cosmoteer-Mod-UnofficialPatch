@@ -4,7 +4,7 @@ using System;
 namespace Bench;
 
 /// <summary>Stand-in with the identity of E:\DEV\cosmoteer\Bench src/FramePhaseTiming.cs hooks (type name, method names and
-/// shapes) for the BeamFrozen foreign-patch exemption tests. The hooks do nothing.</summary>
+/// shapes) for the BeamParallel foreign-patch exemption tests. The hooks do nothing.</summary>
 internal static class FramePhaseTiming
 {
     public static void ForPrefix() { }

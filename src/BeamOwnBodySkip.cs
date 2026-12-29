@@ -298,7 +298,7 @@ internal static class BeamOwnBodySkip
                     throw new NotSupportedException("hook missing on " + target.DeclaringType?.Name + "." + target.Name);
                 if (!Patcher.TryDisableInlining(target, out string? error)) throw new NotSupportedException(error);
             }
-            if (!BeamFrozen.Compatible(out string? compatibility)) throw new NotSupportedException(compatibility);
+            if (!BeamParallel.Compatible(out string? compatibility)) throw new NotSupportedException(compatibility);
             _director = director;
             director.FrameStarting += OnFrameStarting;
             Volatile.Write(ref _ready, 1);
@@ -327,7 +327,7 @@ internal static class BeamOwnBodySkip
         {
             // Remembered before the full check: a patch landing during it fails the next comparison and re-runs it.
             Snapshot.Remember();
-            if (!BeamFrozen.Compatible(out string? error)) { Snapshot.Reset(); Reject(error ?? "compatibility unavailable"); return; }
+            if (!BeamParallel.Compatible(out string? error)) { Snapshot.Reset(); Reject(error ?? "compatibility unavailable"); return; }
         }
         if (++_frames % 600 == 0) Log.Info($"Beam own-body skip: {Decisions} admitted hit queries, {Skippable} rays skippable, {Skips} body walks skipped; own shields accepted {ShieldAccepts}x, own categories accepted: [{string.Join(", ", Accepted)}]");
     }

@@ -10,6 +10,7 @@ using Xunit;
 namespace UnofficialPatch.Tests;
 
 /// <summary>Patched hot paths must not allocate more than vanilla (regression: per-call ldtoken stub, 96 B per part per frame).</summary>
+[Collection("Harmony")]
 public class AllocRegressionTests
 {
     /// <summary>The transpiled delegate site, run as a DynamicMethod like Harmony's replacement, allocates nothing once cached.</summary>

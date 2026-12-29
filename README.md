@@ -6,8 +6,9 @@ not in the Steam comments.
 Unofficial Patch is an attempt to speed up Cosmoteer and cure its ailments. It
 is made mainly to raise performance in single player and multiplayer. Bugs
 found along the way are fixed too, hence "unofficial patch". Ships, parts,
-balance and visuals stay vanilla. Current version: **0.3.0** (Cosmoteer
-`0.30.5`). Full technical list: [FIXES.md](FIXES.md).
+balance and visuals stay vanilla. Every optimization is enabled by default with
+zero visual loss. Current version: **0.3.1** (Cosmoteer `0.30.5`). Full
+technical list: [FIXES.md](FIXES.md).
 
 ## Install
 
@@ -21,12 +22,15 @@ version of the mod.
 ## Performance
 
 Whole mod vs vanilla, 40-ship battle, 60-second average (preliminary pre-0.3.0
-measurements, before the `0.3.0` Wave 1-3 optimizations listed below): normal
+measurements, before the `0.3.0`–`0.3.1` optimizations listed below): normal
 speed 18.4 → 28.9 FPS; at x8 speed 7.6 → 21.2 FPS, frame p99 276 → 133 ms.
 
 Standalone FPS numbers below are from preliminary pre-0.3.0 measurements in
-the same battle on the test system below and are approximate; `0.3.0` adds
-Wave 1-3 rendering, physics and memory optimizations on top.
+the same battle on the test system below and are approximate; `0.3.0`–`0.3.1`
+add the rendering, physics, thermal-glow and memory optimizations below on top.
+Headless verification on `0.3.1` confirmed bit-exact simulation determinism
+(`100` sampled hashes over `3000` combat ticks, `3000/3000` nebula ticks) and `-67%` to `-77%`
+allocation reduction in 40-ship headless benchmarks.
 
 - **Blueprint toggles:** every frame, every ship re-checked the toggles of its
   parts, even when nothing had changed. Now this happens only after a change.
@@ -52,6 +56,17 @@ Wave 1-3 rendering, physics and memory optimizations on top.
   sprites (heat glows, indicator lights, damage flashes) rebuilt the whole
   464-byte sprite quad with trigonometry and four vertex rotations. Colour-only
   updates now overwrite only the four vertex colours in place, bit-identical.
+- **Thermal glow fan-out coalescing:** during render smoothing, every moving
+  radiator notified all downstream thermal-glow pipes and exchangers
+  (`O(R*P)`), even though sprite colour updates wait until draw time. Audited
+  thermal subnetworks now coalesce that fan-out to once per query, reducing
+  notification fan-out from `O(R*P)` to `O(P)` (with cached reference checks
+  per radiator), bit-exact with zero visual loss.
+- **Persistent colour-update subscriptions:** sprites coloured by
+  `PartValueColor` unsubscribed from `BeforeDraw` after a single quiet frame
+  and resubscribed on the next change, churning delegate arrays. They now stay
+  subscribed while attached and return early on clean frames, with zero visual
+  loss.
 - **Unused roof decal passes:** every ship render stage switched to, cleared
   and redrew the roof decal render target, even on stages whose layers never
   read roof textures (floors, turrets, low doodads). Those stages now skip the
@@ -117,21 +132,6 @@ Wave 1-3 rendering, physics and memory optimizations on top.
 - The mod log writes a short network summary every 10 seconds (freezes, ping
   per player) to help find the cause of multiplayer lag.
 
-## Optional / experimental (off by default)
-
-- **Heat glow quantization (`UNOFFICIAL_PATCH_GLOW_QUANTIZE=1`):** heat pipes,
-  heat exchangers and radiators are recoloured on every tiny heat change
-  (~19,000 sprites per frame). Opt in to recolour a glow only when its colour
-  changes by at least 1/255 (or reaches fully off/on). Kept off by default to
-  preserve a strictly zero-visual-loss baseline; preliminary pre-0.3.0
-  standalone measurement: moving fleet 60.5 → 127.3 FPS, frame p99
-  36.4 → 21.3 ms.
-- **Parallel beam step (`UNOFFICIAL_PATCH_BEAM_FROZEN=1`):** Single-player
-  only. Queries run in parallel in Creative, serially elsewhere. Multiplayer
-  unchanged. Off by default. Evaluates all beams of a tick against
-  start-of-step state, then applies hits in vanilla order; combat results can
-  differ from vanilla.
-
 ## Test system
 
 - CPU: AMD Ryzen 7 9800X3D, 8 cores / 16 threads, 4.7 GHz base, up to 5.2 GHz
@@ -141,7 +141,7 @@ Wave 1-3 rendering, physics and memory optimizations on top.
 - Storage: Fanxiang S880 4 TB, M.2 NVMe PCIe 4.0 x4, rated up to 7300 MB/s
   read / 6800 MB/s write
 - OS: Windows 11 IoT Enterprise LTSC 2024 (24H2), build 26100.8037
-- Cosmoteer 0.30.5 (Steam build 26230688), Unofficial Patch 0.3.0
+- Cosmoteer 0.30.5 (Steam build 26230688), Unofficial Patch 0.3.1
   (benchmark numbers above are preliminary pre-0.3.0 measurements)
 
 All measurements and development were done on this PC.

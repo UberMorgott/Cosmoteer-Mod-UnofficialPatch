@@ -15,11 +15,7 @@ using Xunit;
 
 namespace UnofficialPatch.Tests;
 
-/// <summary>Runs alone: captures unpatched vanilla contiguity before patching shared-generic <c>CommonBaseContiguityManager&lt;Part&gt;</c>.</summary>
-[CollectionDefinition(nameof(ContiguityAllocTests), DisableParallelization = true)]
-public sealed class ContiguityAllocSerial;
-
-[Collection(nameof(ContiguityAllocTests))]
+[Collection("Harmony")]
 public sealed class ContiguityAllocTests
 {
     private const string TestId = "morgott.unofficialpatch.tests.contiguityalloc";

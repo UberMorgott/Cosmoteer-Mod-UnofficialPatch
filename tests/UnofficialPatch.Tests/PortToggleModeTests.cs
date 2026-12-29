@@ -35,9 +35,9 @@ internal static class GameAssemblies
         ExcludeTestDynamicAssemblies();
     }
 
-    /// <summary>Dynamic assemblies the tests emit as fixtures (named "UnofficialPatch.Tests.*", or ViewDetectTests' same-name foreign ones).</summary>
+    /// <summary>Dynamic assemblies the tests emit as fixtures (named "UnofficialPatch.Tests.*").</summary>
     internal static bool IsTestDynamic(Assembly assembly) =>
-        assembly.IsDynamic && (assembly.GetName().Name is { } name && name.StartsWith("UnofficialPatch.Tests.", StringComparison.Ordinal) || ViewDetectTests.IsForeignFixture(assembly));
+        assembly.IsDynamic && assembly.GetName().Name is { } name && name.StartsWith("UnofficialPatch.Tests.", StringComparison.Ordinal);
 
     /// <summary>
     /// The blueprint toggle skip watches every later assembly load process-wide, and an unknown dynamic assembly fails it for
@@ -52,6 +52,10 @@ internal static class GameAssemblies
     }
 }
 
+[CollectionDefinition("Harmony", DisableParallelization = true)]
+public sealed class HarmonyCollectionDefinition;
+
+[Collection("Harmony")]
 public class PortToggleModeTests
 {
     public static TheoryData<int> TargetIndices => new(Enumerable.Range(0, PortToggleMode.Targets.Length));

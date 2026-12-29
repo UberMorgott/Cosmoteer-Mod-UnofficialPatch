@@ -15,6 +15,7 @@ using Xunit;
 
 namespace UnofficialPatch.Tests;
 
+[Collection("Harmony")]
 public class ParallelIdleParkingTests
 {
     [Theory]
@@ -231,7 +232,7 @@ public class ParallelIdleParkingTests
             FastParallel.For(0, 31, (first, last, _) => Interlocked.Add(ref resumed, last - first), batchSize: 1);
             Assert.Equal(31, resumed);
             Assert.True(SpinWait.SpinUntil(() => ParallelIdleParking.ParkCalls >= 6, 3000));
-            var bench = new Harmony(BeamFrozen.BenchPhaseTimingOwner);
+            var bench = new Harmony(BeamParallel.BenchPhaseTimingOwner);
             try
             {
                 Type timing = typeof(Bench.FramePhaseTiming);

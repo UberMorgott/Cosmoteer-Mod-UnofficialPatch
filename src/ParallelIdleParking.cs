@@ -104,8 +104,8 @@ internal static class ParallelIdleParking
             if (!IsDependency(method)) continue;
             Patches? patches = Harmony.GetPatchInfo(method);
             if (patches == null || patches.Postfixes.Concat(patches.Transpilers).Concat(patches.InnerPrefixes).Concat(patches.InnerPostfixes).Any(Foreign) ||
-                patches.Prefixes.Any(p => Foreign(p) && !BeamFrozen.BenchPhaseTiming(method, p.owner, KnownLoaderPatches.Kind.Prefix, p.PatchMethod)) ||
-                patches.Finalizers.Any(p => Foreign(p) && !BeamFrozen.BenchPhaseTiming(method, p.owner, KnownLoaderPatches.Kind.Finalizer, p.PatchMethod))) return false;
+                patches.Prefixes.Any(p => Foreign(p) && !BeamParallel.BenchPhaseTiming(method, p.owner, KnownLoaderPatches.Kind.Prefix, p.PatchMethod)) ||
+                patches.Finalizers.Any(p => Foreign(p) && !BeamParallel.BenchPhaseTiming(method, p.owner, KnownLoaderPatches.Kind.Finalizer, p.PatchMethod))) return false;
         }
         return true;
     }

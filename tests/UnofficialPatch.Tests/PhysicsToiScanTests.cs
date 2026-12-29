@@ -9,6 +9,7 @@ using Xunit;
 
 namespace UnofficialPatch.Tests;
 
+[Collection("Harmony")]
 public sealed class PhysicsToiScanTests
 {
     private const string TestId = "morgott.unofficialpatch.tests.toi";

@@ -2,18 +2,19 @@ Unofficial Patch
 [b]¿Has encontrado un error causado por este mod? Por favor, no lo comuniques en los comentarios de Steam, sino como una issue en GitHub: [url=https://github.com/UberMorgott/Cosmoteer-Mod-UnofficialPatch/issues]github.com/UberMorgott/Cosmoteer-Mod-UnofficialPatch/issues[/url][/b]
 
 [h1]Unofficial Patch[/h1]
-Unofficial Patch es un intento de acelerar Cosmoteer y curar sus males. Está hecho sobre todo para mejorar el rendimiento en un jugador y en multijugador. Los errores encontrados por el camino también se corrigen, de ahí el nombre de «parche no oficial». Naves, piezas, equilibrio y gráficos siguen siendo vanilla.
-[b]Requiere [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3577650065]Yet Another Mod Loader[/url].[/b] En multijugador todos necesitan la misma versión del mod.
+Unofficial Patch acelera Cosmoteer y corrige errores en un jugador y multijugador. Naves, piezas, equilibrio y gráficos siguen siendo 100 % vanilla; todas las optimizaciones están activas por defecto sin pérdida visual.
+[b]Requiere [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3577650065]Yet Another Mod Loader[/url].[/b] En multijugador todos necesitan la misma versión.
 
 [h2]Rendimiento[/h2]
-Mod completo frente a vanilla, batalla de 40 naves, media de 60 s (mediciones preliminares anteriores a 0.3.0; 0.3.0 añade nuevas optimizaciones de gráficos, física y memoria): velocidad normal 18,4 → 28,9 FPS; a x8 7,6 → 21,2 FPS, p99 de fotograma 276 → 133 ms.
-Las cifras individuales de abajo también son mediciones preliminares anteriores a 0.3.0 en la misma batalla y son aproximadas.
+Mod completo frente a vanilla, batalla de 40 naves, media de 60 s (mediciones preliminares anteriores a 0.3.0; 0.3.0–0.3.1 añaden las optimizaciones de abajo): velocidad normal 18,4 → 28,9 FPS; a x8 7,6 → 21,2 FPS, p99 de fotograma 276 → 133 ms. Las cifras individuales de abajo son aproximaciones anteriores a 0.3.0.
 [list]
 [*][b]Interruptores de plano:[/b] se recomprobaban en cada fotograma aunque nada cambiara; ahora solo tras un cambio. Vista cercana 152 → 552 FPS, lejana 31,6 → 44,3 FPS, lejana x8 21,2 → 23,9 FPS.
 [*][b]Velocidad rápida en un jugador (x2-x8):[/b] cuando el PC no daba abasto, el juego metía hasta 8 pasos por fotograma y casi se congelaba. Ahora solo ejecuta los pasos que caben: más lento que lo elegido, pero fluido. Multijugador intacto. A x8: 7,7 → 17,6 FPS, p99 de fotograma 363 → 148 ms.
 [*][b]Dibujo de naves, tripulación e indicadores:[/b] al cambiar un sprite, toda la capa volvía a la GPU (~7 ms/fotograma con 40 naves; vista lejana 44,8 → 65,0 FPS, x8 23,3 → 26,7 FPS). Ahora solo se suben los rangos modificados en piezas, tripulación estática e indicadores.
 [*][b]Caché de estado Direct3D 11:[/b] el renderizado reasignaba sin cesar shaders, búferes, texturas y samplers sin cambios. Ahora omite enlaces redundantes y agrupa actualizaciones con salida idéntica.
-[*][b]Color de sprites en el sitio:[/b] los cambios solo de color (brillos, luces, destellos de daño) reconstruían todo el quad con trigonometría. Ahora solo sobrescriben los 4 colores de vértice, bit a bit idénticos.
+[*][b]Color de sprites en el sitio:[/b] los cambios solo de color (brillos, luces, destellos de daño) sobrescriben únicamente los 4 colores de vértice, bit a bit idénticos.
+[*][b]Agrupación de brillos térmicos:[/b] durante el suavizado de renderizado, los radiadores agrupan las notificaciones de brillo térmico a una sola pasada por subred (difusión O(R*P) → O(P), con comprobaciones de referencia en caché por radiador), exacto bit a bit y sin pérdida visual.
+[*][b]Suscripciones de color persistentes:[/b] los sprites con color dinámico permanecen suscritos en fotogramas sin cambios en lugar de darse de baja y alta, eliminando recambios de arreglos de delegados sin pérdida visual.
 [*][b]Pases innecesarios de calcomanías de techo:[/b] las etapas que no leen texturas de techo (suelos, torretas, detalles bajos) omiten limpiar y redibujar ese objetivo; techos, muros, asteroides y shaders con mods mantienen el pase original.
 [*][b]Hilos auxiliares inactivos:[/b] ocupaban la CPU esperando trabajo; ahora duermen hasta que llega, acelerando el juego unos puntos porcentuales.
 [*][b]Valores de efectos de calor:[/b] los efectos estables de radiadores e intercambiadores descansan hasta que algo cambia. Vista cercana 441 → 542 FPS, p99 de fotograma 15,0 → 6,7 ms.
@@ -43,7 +44,7 @@ Las cifras individuales de abajo también son mediciones preliminares anteriores
 [*]GPU: NVIDIA GeForce RTX 5070 Ti, 16 GB VRAM, controlador 617.14
 [*]Almacenamiento: Fanxiang S880 4 TB, M.2 NVMe PCIe 4.0 x4 (7300 MB/s lectura / 6800 MB/s escritura)
 [*]SO: Windows 11 IoT Enterprise LTSC 2024 (24H2), compilación 26100.8037
-[*]Cosmoteer 0.30.5 (Steam 26230688), Unofficial Patch 0.3.0 (mediciones preliminares anteriores a 0.3.0)
+[*]Cosmoteer 0.30.5 (Steam 26230688), Unofficial Patch 0.3.1 (mediciones preliminares anteriores a 0.3.0)
 [/list]
 Todas las mediciones y todo el desarrollo se hicieron en este PC.
 

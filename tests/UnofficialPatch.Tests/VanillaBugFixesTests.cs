@@ -14,7 +14,7 @@ using Xunit;
 
 namespace UnofficialPatch.Tests;
 
-[Collection(nameof(BoundingPointsTests))]
+[Collection("Harmony")]
 public sealed class VanillaBugFixesTests
 {
     private const string TestId = "morgott.unofficialpatch.tests.vanillabugfixes";

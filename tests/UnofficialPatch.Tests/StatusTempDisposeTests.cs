@@ -18,7 +18,7 @@ using Xunit;
 
 namespace UnofficialPatch.Tests;
 
-[Collection(nameof(StatusTempDisposeTests))]
+[Collection("Harmony")]
 public sealed class StatusTempDisposeTests
 {
     private const string TestId = "morgott.unofficialpatch.tests.statusdispose";

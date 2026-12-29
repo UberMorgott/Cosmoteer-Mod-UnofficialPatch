@@ -4,7 +4,6 @@ using System.Linq;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Threading;
-using Cosmoteer.Crew;
 using Cosmoteer.Data;
 using Cosmoteer.Game;
 using Cosmoteer.Game.Multiplayer;
@@ -16,7 +15,6 @@ using Cosmoteer.Ships.Parts.Weapons;
 using Cosmoteer.Simulation;
 using Halfling.Geometry;
 using Halfling.Physics2D.Collision;
-using Halfling.Physics2D.Common;
 using Halfling.Physics2D.Dynamics;
 using Halfling.Random;
 using Halfling.Scene2D.Physics;
@@ -28,11 +26,69 @@ using V = Halfling.Geometry.Vector2;
 
 namespace UnofficialPatch.Tests;
 
-[Collection(nameof(BeamParallelTests))]
+[Collection("Harmony")]
 public sealed class BeamParallelTests
 {
     [Fact]
     public void NativeDependenciesArePinned() => BeamParallel.ValidateNative();
+
+    private static readonly MethodInfo ParallelFor = AccessTools.Method(typeof(Halfling.Performance.FastParallel), nameof(Halfling.Performance.FastParallel.For));
+    private static readonly MethodInfo ParallelWait = AccessTools.GetDeclaredMethods(typeof(Halfling.Performance.FastParallel))
+        .Single(m => m.Name.Contains("g___WaitUntilFinished|", StringComparison.Ordinal));
+    private static KnownLoaderPatches.Registration Reg(MethodBase target, string owner, KnownLoaderPatches.Kind kind, Type hookType, string hook) =>
+        new(target, owner, kind, AccessTools.Method(hookType, hook));
+
+    [Fact]
+    public void OnlyTheBenchPhaseTimingRegistrationsAreExempt()
+    {
+        const string bench = BeamParallel.BenchPhaseTimingOwner;
+        Type timing = typeof(Bench.FramePhaseTiming);
+        Assert.True(BeamParallel.BenchPhaseTiming(Reg(ParallelFor, bench, KnownLoaderPatches.Kind.Prefix, timing, "ForPrefix")));
+        Assert.True(BeamParallel.BenchPhaseTiming(Reg(ParallelFor, bench, KnownLoaderPatches.Kind.Finalizer, timing, "ForFinalizer")));
+        Assert.True(BeamParallel.BenchPhaseTiming(Reg(ParallelWait, bench, KnownLoaderPatches.Kind.Prefix, timing, "WaitPrefix")));
+        Assert.True(BeamParallel.BenchPhaseTiming(Reg(ParallelWait, bench, KnownLoaderPatches.Kind.Finalizer, timing, "WaitFinalizer")));
+        // Other owner, other hook method or type, other kind, other target: not exempt.
+        Assert.False(BeamParallel.BenchPhaseTiming(Reg(ParallelFor, "someone.else", KnownLoaderPatches.Kind.Prefix, timing, "ForPrefix")));
+        Assert.False(BeamParallel.BenchPhaseTiming(Reg(ParallelFor, bench, KnownLoaderPatches.Kind.Prefix, timing, "WaitPrefix")));
+        Assert.False(BeamParallel.BenchPhaseTiming(Reg(ParallelFor, bench, KnownLoaderPatches.Kind.Prefix, typeof(ForeignTiming), nameof(ForeignTiming.ForPrefix))));
+        Assert.False(BeamParallel.BenchPhaseTiming(Reg(ParallelFor, bench, KnownLoaderPatches.Kind.Postfix, timing, "ForPrefix")));
+        Assert.False(BeamParallel.BenchPhaseTiming(Reg(ParallelFor, bench, KnownLoaderPatches.Kind.Transpiler, timing, "ForPrefix")));
+        Assert.False(BeamParallel.BenchPhaseTiming(Reg(BeamParallel.BucketTarget, bench, KnownLoaderPatches.Kind.Prefix, timing, "ForPrefix")));
+        Assert.False(BeamParallel.BenchPhaseTiming(Reg(AccessTools.Method(typeof(World), "RayCast"), bench, KnownLoaderPatches.Kind.Prefix, timing, "ForPrefix")));
+    }
+
+    /// <summary>Live Harmony registrations on FastParallel.For through the foreign-patch scan: the bench pair keeps beam optimizations on,
+    /// any other hook there turns them off. (Only FastParallel registrations are scanned: other test classes patch the game.)</summary>
+    [Fact]
+    public void ForeignDispatcherPatchTurnsFrozenOff()
+    {
+        static string? Scan() => BeamParallel.FirstForeign(
+            HarmonyPatchIdentity.ReadRuntimeView().Registrations.Where(r => r.Target.DeclaringType == typeof(Halfling.Performance.FastParallel)), _ => false);
+        var bench = new Harmony(BeamParallel.BenchPhaseTimingOwner);
+        var foreign = new Harmony("UnofficialPatch.Tests.ForeignDispatcher");
+        try
+        {
+            bench.Patch(ParallelFor, prefix: new HarmonyMethod(typeof(Bench.FramePhaseTiming), "ForPrefix"),
+                finalizer: new HarmonyMethod(typeof(Bench.FramePhaseTiming), "ForFinalizer"));
+            bench.Patch(ParallelWait, prefix: new HarmonyMethod(typeof(Bench.FramePhaseTiming), "WaitPrefix"),
+                finalizer: new HarmonyMethod(typeof(Bench.FramePhaseTiming), "WaitFinalizer"));
+            Assert.Equal(4, HarmonyPatchIdentity.ReadRuntimeView().Registrations.Count(r => r.Owner == bench.Id));
+            Assert.Null(Scan());
+            foreign.Patch(ParallelFor, postfix: new HarmonyMethod(typeof(ForeignTiming), nameof(ForeignTiming.ForPrefix)));
+            Assert.Contains("UnofficialPatch.Tests.ForeignDispatcher", Scan());
+            foreign.UnpatchAll(foreign.Id);
+            Assert.Null(Scan());
+            bench.Patch(ParallelFor, postfix: new HarmonyMethod(typeof(Bench.FramePhaseTiming), "ForPrefix")); // bench owner, wrong kind
+            Assert.NotNull(Scan());
+        }
+        finally { foreign.UnpatchAll(foreign.Id); bench.UnpatchAll(bench.Id); }
+        Assert.Null(Scan());
+    }
+
+    private static class ForeignTiming
+    {
+        public static void ForPrefix() { }
+    }
 
     [Fact]
     public void OnlyAuditedExactModePairsAreOwned()
@@ -71,81 +127,6 @@ public sealed class BeamParallelTests
     [MethodImpl(MethodImplOptions.NoInlining)] private static int PatchTarget() => 1;
     private static void PatchPrefix() { }
 
-    // --- Differential: worker query vs native GetHitInfo -----------------------------------------------------------
-
-    public static IEnumerable<object[]> Scenarios()
-    {
-        foreach (int workers in new[] { 1, 2, 8 })
-            foreach (string scenario in new[] { "operational", "structural-penetration", "structural-blocking", "secondary", "miss", "keep-length", "init-id", "anti-phasing", "fixture-proxies", "offset", "shield", "crew", "crew-homeless", "crew-friendly", "crew-behind", "crew-secondary" })
-                yield return [scenario, workers];
-    }
-
-    [Theory]
-    [MemberData(nameof(Scenarios))]
-    public void WorkerQueryMatchesNativeBitForBit(string scenario, int workers)
-    {
-        using var f = new Setup(scenario);
-        // Cold: fresh worker threads, no thread-local traversal stacks or contexts.
-        HitInfo native = f.Native();
-        try
-        {
-            using var session = f.Speculate(workers);
-            var record = Assert.Single(session.Session.Records);
-            Assert.Equal(BeamParallel.Outcome.Ready, record.Outcome);
-            Assert.Null(BeamParallel.Difference(native, record.Info));
-            Assert.True(f.RandAfterNative == f.RandState(), "preparation must consume exactly the native RNG draws");
-            {
-                // Each scenario reaches the native branch it names.
-                switch (scenario)
-                {
-                    case "operational" or "fixture-proxies" or "anti-phasing" or "init-id":
-                        Assert.NotNull(native.Operational.Hit.Part); Assert.NotNull(native.Structural.Part); Assert.True(native.AllStructuralHits!.Count >= 2); break;
-                    case "structural-penetration": Assert.True(native.AllStructuralHits!.Count >= 2); break;
-                    case "structural-blocking": Assert.Null(native.Operational.Hit.Part); Assert.NotNull(native.Structural.Part); Assert.Null(native.AllStructuralHits); break;
-                    case "secondary": Assert.NotNull(native.Operational.Hit.Part); Assert.Null(native.AllStructuralHits); break;
-                    case "miss": Assert.False(native.Operational.Hit.HasObject()); Assert.Equal(400f, native.Length); break;
-                    case "keep-length": Assert.False(native.Operational.Hit.HasObject()); Assert.Equal(50f, native.Length); break;
-                    case "shield": Assert.Same(f.Shield, native.Operational.Hit.Shield); break;
-                    case "offset": Assert.NotNull(native.Structural.Part); break;
-                    case "crew" or "crew-homeless" or "crew-secondary": Assert.Same(f.Crew, native.Operational.Hit.Crew); Assert.Null(native.Operational.Hit.Part); break;
-                    case "crew-friendly": Assert.Null(native.Operational.Hit.Crew); Assert.NotNull(native.Operational.Hit.Part); break; // rejected crew: the ray passes on
-                    case "crew-behind": Assert.Same(f.Crew, native.Operational.Hit.Crew); Assert.NotNull(native.Structural.Part); Assert.NotEmpty(native.AllStructuralHits!); break;
-                }
-            }
-        }
-        finally { native.Dispose(); }
-    }
-
-    [Theory]
-    [InlineData("structural-penetration")]
-    [InlineData("crew-behind")]
-    [InlineData("crew-secondary")]
-    public void ResultDoesNotDependOnWorkerCount(string scenario)
-    {
-        string?[] results = new[] { 1, 2, 8 }.Select(workers =>
-        {
-            using var f = new Setup(scenario, beams: 12);
-            using var session = f.Speculate(workers);
-            Assert.All(session.Session.Records, r => Assert.Equal(BeamParallel.Outcome.Ready, r.Outcome));
-            if (scenario.StartsWith("crew", StringComparison.Ordinal)) Assert.Same(f.Crew, session.Session.Records[0].Info.Operational.Hit.Crew);
-            return string.Join("|", session.Session.Records.Select(r => $"{r.Outcome} {BitConverter.SingleToInt32Bits(r.Info.Length)} {BitConverter.SingleToInt32Bits(r.Info.EndPoint.X)} {r.Info.AllStructuralHits?.Count} {r.Info.Operational.Hit.Crew != null}"));
-        }).ToArray();
-        Assert.Equal(results[0], results[1]);
-        Assert.Equal(results[0], results[2]);
-    }
-
-    /// <summary>A derived crew type is unaudited: the worker stops at it (that beam then runs on the serial path).</summary>
-    [Fact]
-    public void DerivedCrewTypeStopsTheWorker()
-    {
-        using var f = new Setup("crew-type", beams: 2);
-        using var session = f.Speculate(2);
-        BeamParallel.Record first = session.Session.Records[0], second = session.Session.Records[1];
-        Assert.Equal(BeamParallel.Outcome.Native, first.Outcome); Assert.Equal("crew type", first.Reason);
-        Assert.Null(first.Info.AllStructuralHits);
-        Assert.Equal(BeamParallel.Outcome.Ready, second.Outcome);
-    }
-
     /// <summary>An unaudited target getter is refused by the graph check and never invoked.</summary>
     [Fact]
     public void UnknownTargetGetterIsNeverInvoked()
@@ -156,71 +137,6 @@ public sealed class BeamParallelTests
         Assert.False(BeamParallel.QueryGraphVetted(f.Beams[0], f.Sim, out string? why));
         Assert.Equal("target graph: provider type", why);
         Assert.Equal(0, RecordingWeapon.Calls);
-    }
-
-    /// <summary>An unaudited crew filter type stops at the crew, before any native filter code runs on a worker.</summary>
-    [Fact]
-    public void DerivedCrewFilterRunsNatively()
-    {
-        using var f = new Setup("crew");
-        var filter = Shell<ForeignFilter>(); filter.Crew = true; filter.Enemies = true; // AffectsCrew
-        Set(f.Beams[0].Rules, "CrewCollisions", filter);
-        using var session = f.Speculate(1);
-        var record = Assert.Single(session.Session.Records);
-        Assert.Equal(BeamParallel.Outcome.Native, record.Outcome);
-        Assert.Equal("crew filter", record.Reason);
-    }
-    [System.Diagnostics.CodeAnalysis.SuppressMessage("ReSharper", "ClassCannotBeInstantiated", Justification = "Only uninitialized shells are created.")]
-    private sealed class ForeignFilter : EffectFilter
-    {
-        private ForeignFilter() : base(Defaults.All) { }
-    }
-
-    [Fact]
-    public void ChainShapeFixtureRunsNatively()
-    {
-        using var f = new Setup("chain");
-        using var session = f.Speculate(1);
-        var record = Assert.Single(session.Session.Records);
-        Assert.Equal(BeamParallel.Outcome.Native, record.Outcome);
-        Assert.Equal("shape", record.Reason);
-        Assert.Null(record.Info.AllStructuralHits);
-    }
-
-    [Fact]
-    public void UnknownPlayerRunsNatively()
-    {
-        using var f = new Setup("unknown-player");
-        using var session = f.Speculate(1);
-        var record = Assert.Single(session.Session.Records);
-        Assert.Equal(BeamParallel.Outcome.Native, record.Outcome);
-        Assert.Equal("player", record.Reason);
-        Assert.False(f.Game._playerStates.ContainsKey(7)); // the worker never created the missing player
-    }
-
-    [Fact]
-    public void ColdShieldsAreNeverWarmedOnWorkers()
-    {
-        using var f = new Setup("cold-shield", beams: 12);
-        using var session = f.Speculate(8);
-        Assert.Equal(12, session.Session.Records.Count);
-        // Beams crossing the cold shield go native; the others never reach it.
-        Assert.True(session.Session.Records.Count(r => r.Outcome == BeamParallel.Outcome.Native && r.Reason == "cold shield") >= 4);
-        Assert.All(session.Session.Records, r => Assert.Null(r.Info.Operational.Hit.Shield));
-        Assert.False(f.Shield!._cachedArcAngle.HasValue);
-        Assert.False(f.Shield._cachedArcRadius.HasValue);
-        Assert.False(f.Shield._hasRulesLoc);
-        Assert.False(f.Shield._hasRulesRot);
-    }
-
-    [Fact]
-    public void WorkerThreadStateHoldsNoSceneObjects()
-    {
-        using var f = new Setup("shield", beams: 4);
-        var held = new System.Collections.Concurrent.ConcurrentBag<bool>();
-        using (var session = f.Speculate(1, held))
-            Assert.All(session.Session.Records, r => Assert.Equal(BeamParallel.Outcome.Ready, r.Outcome));
-        Assert.Equal([false], held.ToArray());
     }
 
     [Theory]
@@ -276,21 +192,8 @@ public sealed class BeamParallelTests
         public override Ship? GetShipTarget(bool checkRange, bool checkProhibited) { Calls++; return null; }
         public override ITarget? GetFireTarget(bool checkRange, bool checkArc, bool checkProhibited, bool includeExplicitTarget) { Calls++; return null; }
     }
-    /// <summary>An unaudited crew type (never constructed; shells only).</summary>
-    [System.Diagnostics.CodeAnalysis.SuppressMessage("ReSharper", "ClassCannotBeInstantiated", Justification = "Only uninitialized shells are created.")]
-    private sealed class ForeignCrew : SpaceCrew
-    {
-        private ForeignCrew() : base(null!, default, default) { }
-    }
 
     // --- Harness -------------------------------------------------------------------------------------------------------
-
-
-    internal sealed class Speculation(BeamFrozen.Session session) : IDisposable
-    {
-        internal BeamFrozen.Session Session { get; } = session;
-        public void Dispose() => BeamFrozen.End(Session);
-    }
 
     private sealed class Setup : IDisposable
     {
@@ -352,30 +255,17 @@ public sealed class BeamParallelTests
             Set(rules, "Width", 0.5f);
             Set(rules, "SecondaryFilter", Filter(EffectFilter.Defaults.Enemy));
             Set(rules, "ShieldCollisions", Filter(EffectFilter.Defaults.Enemy));
-            if (IsCrew)
-            {
-                var crewFilter = Filter(EffectFilter.Defaults.Enemy); crewFilter.Enemies = true; // AffectsCrew: crew enter the operational ray
-                Set(rules, "CrewCollisions", crewFilter);
-            }
-            else Set(rules, "CrewCollisions", Filter(EffectFilter.Defaults.CollisionsOff));
+            Set(rules, "CrewCollisions", Filter(EffectFilter.Defaults.CollisionsOff));
             Set(rules, "AttenuatorCollisions", Filter(EffectFilter.Defaults.Enemy));
             foreach (string flag in new[] { "FriendlyShipLowCollisions", "FriendlyShipHighCollisions", "NonFriendlyShipLowCollisions", "NonFriendlyShipHighCollisions" })
                 Set(rules, flag, !(IsOwn && _scenario is not ("own-accept-parts" or "own-secondary-self") && flag.StartsWith("Friendly", StringComparison.Ordinal)));
             if (_scenario == "own-secondary-self") { var secondary = Filter(EffectFilter.Defaults.Enemy); secondary.Self = true; secondary.Friendlies = true; Set(rules, "SecondaryFilter", secondary); }
             if (_scenario == "own-accept-shield") { var shields = Filter(EffectFilter.Defaults.Enemy); shields.Self = true; shields.Friendlies = true; Set(rules, "ShieldCollisions", shields); }
-            Set(rules, "PenetratesStructure", _scenario != "structural-blocking");
-            Set(rules, "KeepLengthWhenHitNothing", _scenario == "keep-length");
-            Set(rules, "AntiPhasingRaycastDistance", _scenario == "anti-phasing" ? 3f : 0f);
+            Set(rules, "PenetratesStructure", true);
             var spreadMin = Shell<ModifiableAngle>(); var spreadMax = Shell<ModifiableAngle>();
-            bool straight = _scenario == "chain-shield" || IsCrew; // beam i runs along world y = 0.5 + 2i
-            spreadMin.BaseValue = straight ? 0f : -0.05f; spreadMax.BaseValue = straight ? 0f : 0.05f;
+            spreadMin.BaseValue = -0.05f; spreadMax.BaseValue = 0.05f;
             Set(rules, "Spread", new Halfling.Range<ModifiableAngle>(spreadMin, spreadMax));
-            if (_scenario == "offset")
-            {
-                var min = Shell<ModifiableFloat>(); min.BaseValue = 2f; var max = Shell<ModifiableFloat>(); max.BaseValue = 4f;
-                Set(rules, "RandomOffsetRadius", new Halfling.Range<ModifiableFloat>(min, max));
-            }
-            if (_scenario is "secondary" or "crew-secondary" || IsOwn)
+            if (_scenario == "secondary" || IsOwn)
             {
                 var width = Shell<ModifiableFloat>(); width.BaseValue = 6f; Set(rules, "SecondaryWidth", width);
             }
@@ -389,7 +279,6 @@ public sealed class BeamParallelTests
             beam._emissionTimeRemaining = (Time)1f;
             beam._effectsScale = 1f;
             beam._length = 50f;
-            if (_scenario is "init-id" or "keep-length") { beam._hitStartTime = Time.Zero; beam._initialHitLength = 10f; }
             return beam;
         }
 
@@ -405,10 +294,8 @@ public sealed class BeamParallelTests
         {
             // An enemy ship 100 units ahead: a row of structural cells, then operational cells behind them.
             Body body = World.CreateBody();
-            body.UseWholeBodyBroadPhase = _scenario != "fixture-proxies";
-            int player = _scenario == "unknown-player" ? 7 : 1;
-            Ship target = NewShip(player, new V(100f, -10f), 22, body);
-            if (_scenario == "miss" || _scenario == "keep-length") body.SetTransform(new V(100f, 500f), 0f);
+            body.UseWholeBodyBroadPhase = true;
+            Ship target = NewShip(1, new V(100f, -10f), 22, body);
             for (int y = 0; y < 24; y++)
             {
                 for (int x = 0; x < 6; x++)
@@ -416,33 +303,6 @@ public sealed class BeamParallelTests
                     HealthType health = x < 3 ? HealthType.Structural : HealthType.Operational;
                     AddPart(target, new IntVector2(x, y), health);
                 }
-            }
-            if (_scenario == "chain")
-            {
-                var vertices = new Vertices { new(0f, 0f), new(0f, 24f), new(1f, 24f) };
-                Fixture chain = body.CreateChainShape(vertices);
-                chain.CollisionCategories = Category.Cat2;
-                return;
-            }
-            if (_scenario is "shield" or "cold-shield" or "chain-shield") AddShield(target, body, warm: _scenario != "cold-shield");
-            if (IsCrew)
-            {
-                target.Parts._orderedParts.Add(target.Parts._partsByCell[new IntVector2(0, 0)]); // home ship exists in the sim
-                switch (_scenario)
-                {
-                    case "crew": AddCrew(new V(50f, 0.5f), 1f, home: target, player: 1); break;
-                    case "crew-homeless": AddCrew(new V(50f, 0.5f), 1f, home: null, player: 1); break;
-                    case "crew-friendly": AddCrew(new V(50f, 0.5f), 1f, home: null, player: 0); break;
-                    case "crew-behind": AddCrew(new V(101.5f, 0.5f), 0.6f, home: target, player: 1); break; // past the structural row
-                    case "crew-secondary": AddCrew(new V(10f, 2.5f), 0.3f, home: null, player: 1); break; // only the wide secondary ray reaches it
-                    case "crew-type": AddCrew(new V(20f, 0.5f), 0.4f, home: target, player: 1, foreign: true); break; // beam 0 only
-                }
-            }
-            if (_scenario == "chain-shield")
-            {
-                // A chain segment only in front of beam 0 (world y 0.5); beam 1 (y 2.5) passes it and hits the shield.
-                Fixture chain = body.CreateChainShape(new Vertices { new(-20f, 10f), new(-20f, 11f), new(-19.5f, 11f) });
-                chain.CollisionCategories = Category.Cat2;
             }
             void Rect(int left, int width, Category category)
             {
@@ -452,12 +312,8 @@ public sealed class BeamParallelTests
             }
             Rect(0, 3, Category.Cat3 | Category.Cat4);
             Rect(3, 3, Category.Cat2 | Category.Cat4);
-            if (_scenario == "init-id") Beams.ForEach(b => b._initHitObjectID = target.UniqueID);
         }
 
-        internal ArcShield? Shield;
-        internal SpaceCrew? Crew;
-        private bool IsCrew => _scenario.StartsWith("crew", StringComparison.Ordinal);
         private bool IsOwn => _scenario.StartsWith("own", StringComparison.Ordinal);
 
         /// <summary>
@@ -483,24 +339,8 @@ public sealed class BeamParallelTests
                 for (int y = -6; y < 24; y++) { AddPart(Source, new IntVector2(2, y), HealthType.Operational); AddPart(Source, new IntVector2(3, y), HealthType.Operational); }
         }
 
-        /// <summary>A flying crew as SpaceCrew.CreateBody builds it (SpaceCrew.cs:1123-1137): body and fixture user data, Cat10.</summary>
-        private void AddCrew(V location, float radius, Ship? home, int player, bool foreign = false)
-        {
-            SpaceCrew crew = foreign ? Shell<ForeignCrew>() : Shell<SpaceCrew>();
-            Set(crew, "_root", Sim);
-            var soul = Shell<CrewSoul>(); Set(soul, "<HomeShip>k__BackingField", home); Set(soul, "<PlayerIndex>k__BackingField", player);
-            Set(crew, "<Soul>k__BackingField", soul);
-            Body body = World.CreateBody();
-            body.SetTransform(location, 0f);
-            body.UserData = crew;
-            Fixture fixture = body.CreateCircle(radius, 1f);
-            fixture.UserData = crew;
-            fixture.CollisionCategories = Category.Cat10;
-            Crew = crew;
-        }
-
         /// <summary>A full-circle arc shield in front of the target, centred on its part component location.</summary>
-        private void AddShield(Ship target, Body body, bool warm, IntVector2? at = null)
+        private static void AddShield(Ship target, Body body, bool warm, IntVector2? at = null)
         {
             var rules = Shell<PartRules>(); rules.Size = new IntVector2(1, 1); Set(rules, "HealthType", HealthType.Operational); Set(rules, "TypeCategories", new HashSet<ID<PartCategory>>());
             var part = Shell<Part>(); Set(part, "<Rules>k__BackingField", rules); Set(part, "p_ship", target); Set(part, "<Location>k__BackingField", at ?? new IntVector2(-8, 12));
@@ -516,24 +356,6 @@ public sealed class BeamParallelTests
             Fixture fixture = body.CreateCircle(6f, 1f, center);
             fixture.CollisionCategories = Category.Cat9;
             fixture.UserData = shield;
-            Shield = shield;
-        }
-
-        /// <summary>BeamFrozen preparation in native order (RNG drawn), then the worker query of every eligible record on fresh threads.</summary>
-        internal Speculation Speculate(int workers, System.Collections.Concurrent.ConcurrentBag<bool>? held = null)
-        {
-            var s = new BeamFrozen.Session { Sim = Sim, Binding = new BeamFrozen.Binding { On = true, Workers = true } };
-            foreach (BeamEmitter beam in Manager._emittingBeams) BeamFrozen.PrepareBeam(s, beam);
-
-            var queue = new System.Collections.Concurrent.ConcurrentQueue<BeamFrozen.FrozenRecord>(s.Records.Where(r => r.Eligible));
-            Thread[] threads = Enumerable.Range(0, workers).Select(_ => new Thread(() =>
-            {
-                while (queue.TryDequeue(out BeamFrozen.FrozenRecord? r)) BeamParallel.Run(r, frozen: false);
-                held?.Add(BeamParallel.Ctx.Current.Holds);
-            })).ToArray();
-            foreach (Thread t in threads) t.Start();
-            foreach (Thread t in threads) t.Join();
-            return new Speculation(s);
         }
 
         internal (ulong, ulong) RandState() { Source.Rand.GetState(out ulong a, out ulong b); return (a, b); }

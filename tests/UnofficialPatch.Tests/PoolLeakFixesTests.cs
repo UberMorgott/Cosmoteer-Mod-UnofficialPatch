@@ -16,11 +16,7 @@ using Xunit;
 
 namespace UnofficialPatch.Tests;
 
-/// <summary>Runs alone: temporarily spies on shared-generic <c>TempHashSet&lt;T&gt;.Dispose</c>.</summary>
-[CollectionDefinition(nameof(PoolLeakFixesTests), DisableParallelization = true)]
-public sealed class PoolLeakFixesSerial;
-
-[Collection(nameof(PoolLeakFixesTests))]
+[Collection("Harmony")]
 public sealed class PoolLeakFixesTests
 {
     private const string TestId = "morgott.unofficialpatch.tests.poolleakfixes";

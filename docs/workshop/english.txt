@@ -2,38 +2,39 @@ Unofficial Patch
 [b]Found a bug caused by this mod? Please report it as an issue on GitHub, not in the Steam comments: [url=https://github.com/UberMorgott/Cosmoteer-Mod-UnofficialPatch/issues]github.com/UberMorgott/Cosmoteer-Mod-UnofficialPatch/issues[/url][/b]
 
 [h1]Unofficial Patch[/h1]
-Unofficial Patch is an attempt to speed up Cosmoteer and cure its ailments. It is made mainly to raise performance in single player and multiplayer. Bugs found along the way are fixed too, hence "unofficial patch". Ships, parts, balance and visuals stay vanilla.
-[b]Requires [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3577650065]Yet Another Mod Loader[/url].[/b] In multiplayer everyone needs the same version of the mod.
+Unofficial Patch speeds up Cosmoteer and fixes bugs in single player and multiplayer. Ships, parts, balance and visuals stay 100% vanilla; every optimization is enabled by default with zero visual loss.
+[b]Requires [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3577650065]Yet Another Mod Loader[/url].[/b] In multiplayer everyone needs the same version.
 
 [h2]Performance[/h2]
-Whole mod vs vanilla, 40-ship battle, 60-second average (preliminary pre-0.3.0 measurements; 0.3.0 adds the rendering, physics and memory optimizations below): normal speed 18.4 → 28.9 FPS; x8 7.6 → 21.2 FPS, frame p99 276 → 133 ms.
-Standalone FPS numbers below are preliminary pre-0.3.0 measurements in the same battle and are approximate.
+Whole mod vs vanilla, 40-ship battle, 60 s average (preliminary pre-0.3.0 measurements; 0.3.0–0.3.1 add the optimizations below): 1x 18.4 → 28.9 FPS; x8 7.6 → 21.2 FPS, frame p99 276 → 133 ms. Standalone FPS numbers below are preliminary pre-0.3.0 approximations.
 [list]
-[*][b]Blueprint toggles:[/b] every frame, every ship re-checked its parts' toggles even when nothing changed. Now checked only after a change. Close view 152 → 552 FPS, far view 31.6 → 44.3 FPS, far view at x8 21.2 → 23.9 FPS.
-[*][b]Fast speed in single player (x2-x8):[/b] when the PC could not keep up, the game crammed up to 8 steps into each frame and nearly froze. Now each frame runs only the steps that fit: slower than chosen, but smooth. Multiplayer unaffected. At x8: 7.7 → 17.6 FPS, frame p99 363 → 148 ms.
-[*][b]Ship, crew and indicator drawing:[/b] changing one sprite resent the whole layer to the GPU (~7 ms/frame with 40 ships; far view 44.8 → 65.0 FPS, x8 23.3 → 26.7 FPS). Now only changed ranges upload for ship parts, static crew and indicators, and tail removals shrink lists directly.
-[*][b]Direct3D 11 state caching:[/b] drawing repeatedly rebound unchanged shaders, constant buffers, textures and samplers. Redundant binds are now skipped and deferred updates batched while keeping graphics output identical.
-[*][b]In-place sprite colour updates:[/b] colour-only changes (heat glows, indicator lights, damage flashes) rebuilt the whole sprite quad from scratch with trigonometry and rotations. Now only the four vertex colours are overwritten in place, bit-identical.
-[*][b]Unused roof decal passes:[/b] render stages whose layers never read roof textures (floors, turrets, low doodads) now skip clearing and redrawing the roof decal target; roofs, walls, asteroids and modded shaders keep the original pass.
-[*][b]Idle helper threads:[/b] the game's helper threads kept the processor busy while waiting for work. Now they sleep and wake the moment work arrives, leaving more processor power for real work. The game runs a few percent faster.
-[*][b]Heat effect values:[/b] radiator and heat exchanger effects were re-checked every frame even after settling. Now settled values rest until something changes. Close view 441 → 542 FPS, frame p99 15.0 → 6.7 ms.
-[*][b]Collisions and physics broadphase:[/b] after every bullet hit the game re-checked all ~4,900 contacts on one core; now checks run on all cores, and repeat checks cover only the ~300 contacts that changed. Fixture removal and body moves also use O(1) broadphase unbuffering with deduplication instead of linear scans. Collision results are identical.
-[*][b]Ship outline:[/b] after any destroyed part the ship's outline was rebuilt from scratch. Now it is kept when the destroyed part cannot change it, and the rebuild itself does less repeated work.
-[*][b]Starting and stopping effects:[/b] when a sound, effect, beam or crew member started or stopped, the game searched a list of thousands of objects the slow way. Now it uses a much faster lookup.
-[*][b]Beams:[/b] every beam tested hundreds of its own ship's parts that it can never hit. These parts are now skipped. Hits and damage are unchanged.
-[*][b]Construction refresh:[/b] every destroyed part triggered a walk through the whole ship to refresh construction work, even with nothing queued. Now skipped when nothing is queued (~1 ms per step in a 40-ship battle).
-[*][b]Decals on broken ships:[/b] when a ship broke apart, each decal was looked up by name, letter by letter. Now a ready table is used (~0.5 ms per step in a 40-ship battle).
-[*][b]Fewer short stutters:[/b] many hot paths that created throwaway data or leaked pooled lists every frame or step (subnetwork queries, weapon sights and secondary beam raycasts, ship splits, ship contiguity and bounding circles, non-sim updates, pooled collection leaks, part toggles, galaxy map labels, muted music layers, thrusters, minimap particles, nebula checks, status effects, sounds, drawing) now reuse memory and return pooled collections, reducing memory clean-up pauses. Music sounds identical.
+[*][b]Blueprint toggles:[/b] re-checked only after a change instead of every frame. Close 152 → 552 FPS, far 31.6 → 44.3 FPS, far x8 21.2 → 23.9 FPS.
+[*][b]Fast speed in single player (x2-x8):[/b] runs only the steps that fit each frame instead of cramming up to 8 and freezing. Multiplayer unaffected. At x8: 7.7 → 17.6 FPS, p99 363 → 148 ms.
+[*][b]Ship, crew and indicator drawing:[/b] only changed ranges upload to the GPU for parts, static crew and indicators (~7 ms/frame saved at 40 ships; far 44.8 → 65.0 FPS, x8 23.3 → 26.7 FPS), and tail removals shrink lists directly.
+[*][b]Direct3D 11 state caching:[/b] skips redundant binds of unchanged shaders, constant buffers, textures and samplers, and batches deferred updates with identical output.
+[*][b]In-place sprite colour updates:[/b] colour-only changes (heat glows, indicators, damage flashes) overwrite only the four vertex colours in place instead of rebuilding the whole quad, bit-identical.
+[*][b]Thermal glow fan-out coalescing:[/b] during render smoothing, moving radiators coalesce downstream thermal-glow notifications to once per subnetwork query (fan-out O(R*P) → O(P), with cached reference checks per radiator), bit-exact with zero visual loss.
+[*][b]Persistent colour-update subscriptions:[/b] colour-driven part sprites stay subscribed on quiet frames instead of unsubscribing and resubscribing, removing delegate-array churn with zero visual loss.
+[*][b]Unused roof decal passes:[/b] stages whose layers never read roof textures (floors, turrets, low doodads) skip clearing and redrawing the roof decal target; roofs, walls, asteroids and modded shaders keep the original pass.
+[*][b]Idle helper threads:[/b] sleep when waiting instead of spinning CPU, waking the moment work arrives (a few percent faster).
+[*][b]Heat effect values:[/b] settled radiator and heat exchanger values rest until something changes. Close 441 → 542 FPS, p99 15.0 → 6.7 ms.
+[*][b]Collisions and broadphase:[/b] ~4,900 contacts run on all cores, re-checking only ~300 changed contacts; fixture removal and moves use O(1) deduplicated unbuffering. Results identical.
+[*][b]Ship outline:[/b] kept when a destroyed part cannot change it, with less duplicate rebuild work.
+[*][b]Starting and stopping effects:[/b] much faster lookup for sounds, effects, beams and crew instead of scanning thousands of entries.
+[*][b]Beams:[/b] skip hundreds of their own ship's parts that they can never hit. Hits and damage unchanged.
+[*][b]Construction refresh:[/b] skipped after part loss when nothing is queued (~1 ms/step at 40 ships).
+[*][b]Decals on broken ships:[/b] ready table instead of letter-by-letter lookup (~0.5 ms/step).
+[*][b]Fewer short stutters:[/b] hot paths (subnetwork queries, weapon sights and secondary rays, ship splits, contiguity, non-sim updates, pooled collection leaks, toggles, galaxy labels, muted music, thrusters, minimap, nebulas, statuses, sounds, drawing) reuse memory and return pools, cutting GC pauses. Music unchanged.
 [/list]
 
 [h2]Bug fixes[/h2]
 [list]
-[*][b]Multiplayer desyncs:[/b] player money, station delivery missions and crew working on another ship's job could be changed from two places at once, so players' games could drift apart. These changes are now applied one by one in a fixed order.
-[*][b]RGB Max colour blend[/b] picked the smallest colour value instead of the largest and produced broken colours. Fixed.
-[*][b]Physics query leaks:[/b] physics point tests and raycasts left thread-local hit data and callback references set after returning, risking stale hit data on misses and retained closures. Now cleared safely.
-[*][b]Title-screen news button:[/b] returning to the title screen or switching backgrounds could hide the news button when news or alerts were already loaded. Now refreshed on return.
-[*][b]Pooled effect anchors:[/b] reused multi-media effect anchors allocated a new finalizable weak reference every time instead of reusing the existing one. Fixed.
-[*]The mod log writes a short network summary every 10 seconds (freezes, ping per player) to help find the cause of multiplayer lag.
+[*][b]Multiplayer desyncs:[/b] money, station delivery missions and crew on another ship's job now apply sequentially in a fixed order.
+[*][b]RGB Max colour blend[/b] picked the minimum instead of maximum and broke colours. Fixed.
+[*][b]Physics query leaks:[/b] point tests and raycasts now clear thread-local hit data and callbacks on return.
+[*][b]Title-screen news button:[/b] refreshed when returning to the title screen or switching backgrounds with news already loaded.
+[*][b]Pooled effect anchors:[/b] reuse their existing weak reference instead of allocating a new one.
+[*]Writes a 10-second network summary (freezes, ping) to the mod log for lag diagnostics.
 [/list]
 
 [h2]Test system[/h2]
@@ -43,7 +44,7 @@ Standalone FPS numbers below are preliminary pre-0.3.0 measurements in the same 
 [*]GPU: NVIDIA GeForce RTX 5070 Ti, 16 GB VRAM, driver 617.14
 [*]Storage: Fanxiang S880 4 TB, M.2 NVMe PCIe 4.0 x4, rated up to 7300 MB/s read / 6800 MB/s write
 [*]OS: Windows 11 IoT Enterprise LTSC 2024 (24H2), build 26100.8037
-[*]Cosmoteer 0.30.5 (Steam build 26230688), Unofficial Patch 0.3.0 (preliminary pre-0.3.0 benchmarks)
+[*]Cosmoteer 0.30.5 (Steam build 26230688), Unofficial Patch 0.3.1 (preliminary pre-0.3.0 benchmarks)
 [/list]
 All measurements and development were done on this PC.
 

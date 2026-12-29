@@ -23,6 +23,7 @@ using D3DDevice = SharpDX.Direct3D11.Device;
 
 namespace UnofficialPatch.Tests;
 
+[Collection("Harmony")]
 public sealed class D3D11StateCacheTests : IDisposable
 {
     private const string MinimalHlsl = """

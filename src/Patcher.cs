@@ -33,13 +33,13 @@ internal static class Patcher
         (BlueprintEvaluationScope.Target, typeof(BlueprintEvaluationScope)),
         .. BlueprintToggleUpdates.Patches,
         .. SmoothedActiveSet.Patches,
+        .. ThermalValueCoalesce.Patches,
         .. AtlasRangeUpload.Patches,
         .. D3D11StateCache.Patches,
         .. CrewQuadRangeUpload.Patches,
         .. ManagedQuadColorFastPath.Patches,
         .. RoofSetupSkip.Patches,
         .. ParallelIdleParking.Patches,
-        .. BeamFrozen.Patches,
         .. BeamOwnBodySkip.Patches,
         (ThrusterAccelerationCache.Target, typeof(ThrusterAccelerationCache)),
         (MapNodeText.Target, typeof(MapNodeText)),
@@ -48,7 +48,7 @@ internal static class Patcher
         .. ShaderConstantBoxing.Targets.Select(t => ((MethodBase)t, typeof(ShaderConstantBoxing))),
         (RoofOpacity.Target, typeof(RoofOpacity)),
         (MultiColorMax.Target, typeof(MultiColorMax)),
-        .. GlowQuantize.Patches,
+        .. ColorUpdateStayRegistered.Patches,
         .. NebulaTempList.Patches,
         .. StatusTempDispose.Patches,
         .. BoundingPoints.Patches,
@@ -76,7 +76,6 @@ internal static class Patcher
         (ForeignJobArrival.Target, typeof(ForeignJobArrival)),
         (InputArrivalTelemetry.Target, typeof(InputArrivalTelemetry)),
         (StallTelemetry.Target, typeof(StallTelemetry)),
-        .. ViewDetect.Patches,
     ];
 
     /// <summary>True only when every patch is installed.</summary>
@@ -93,23 +92,26 @@ internal static class Patcher
             if (!retarget) Log.Info($"{retargetError}; shared generic patches inactive: " + string.Join(", ", shared.Select(t => t.DeclaringType?.Name + "." + t.Name)));
             var patches = Patches.Where(p => retarget || !SharedGenericRetarget.IsShared(p.Target))
                 .Select(p => (p.Target, p.Patch, Inliners: FindR2RInliners(p.Target))).ToList(); // pure read, before anything is patched
-            // Before BlueprintToggleUpdates' assembly watcher exists: the guard assembly is then known by instance.
-            ViewDetect.Prepare();
             var rejit = new HarmonyMethod(AccessTools.Method(typeof(Patcher), nameof(Rejit)));
+            var patchedTargets = patches.Select(p => p.Target).ToHashSet();
+            var rejitted = new HashSet<MethodBase>();
             int inlinerCount = 0;
             foreach ((MethodBase target, Type patch, List<MethodBase> inliners) in patches)
             {
                 harmony.Patch(target, Hook(patch, "Prefix"), Hook(patch, "Postfix"), Hook(patch, "Transpiler"), Hook(patch, "Finalizer"));
                 foreach (MethodBase inliner in inliners)
                 {
+                    if (patchedTargets.Contains(inliner) || !rejitted.Add(inliner)) continue;
                     harmony.Patch(inliner, transpiler: rejit);
                     Log.Info($"  R2R inliner of {target.Name} patched: {inliner.DeclaringType?.FullName}.{inliner.Name}");
+                    inlinerCount++;
                 }
-                inlinerCount += inliners.Count;
             }
             // Throws (rollback) when the game changed; false only keeps this one feature native (foreign code).
             if (BlueprintToggleUpdates.Requested) _ = BlueprintToggleUpdates.Initialize();
             if (SmoothedActiveSet.Requested) _ = SmoothedActiveSet.Initialize();
+            if (ColorUpdateStayRegistered.Requested) _ = ColorUpdateStayRegistered.Initialize();
+            if (ThermalValueCoalesce.Requested) _ = ThermalValueCoalesce.Initialize(retarget);
             if (AtlasRangeUpload.Requested) _ = AtlasRangeUpload.Initialize();
             if (D3D11StateCache.Requested) _ = D3D11StateCache.Initialize();
             if (CrewQuadRangeUpload.Requested) _ = CrewQuadRangeUpload.Initialize();
@@ -117,12 +119,8 @@ internal static class Patcher
             if (RoofSetupSkip.Requested) _ = RoofSetupSkip.Initialize();
             FastParallelStats.ApplyThreads();
             if (ParallelIdleParking.Requested) _ = ParallelIdleParking.Initialize();
-            if (BeamFrozen.Requested) _ = BeamFrozen.Initialize();
             if (BeamOwnBodySkip.Requested) _ = BeamOwnBodySkip.Initialize();
-            if (GlowQuantize.Requested) _ = GlowQuantize.Initialize();
             if (SceneBucketRemove.Requested) SceneBucketRemove.Initialize();
-            // Diagnostic getter guards: installed apart from Patches (no R2R inliner rejit, skip instead of rollback).
-            if (ViewDetect.Requested) _ = ViewDetect.Initialize(harmony);
             Log.Info($"Patched {patches.Count} methods + {inlinerCount} R2R inliners in {sw.ElapsedMilliseconds} ms");
             return true;
         }
@@ -144,7 +142,7 @@ internal static class Patcher
         BlueprintToggleEvaluation.EndValidatedUpdate();
         BlueprintToggleUpdates.Disable();
         SmoothedActiveSet.Disable();
-        BeamFrozen.Disable();
+        ThermalValueCoalesce.Disable();
         BeamOwnBodySkip.Disable();
         ParallelIdleParking.Disable();
         AtlasRangeUpload.Disable();
@@ -153,10 +151,9 @@ internal static class Patcher
         ManagedQuadColorFastPath.Disable();
         RoofSetupSkip.Disable();
         TickBudget.Disable();
-        GlowQuantize.Disable();
+        ColorUpdateStayRegistered.Disable();
         SceneBucketRemove.Disable();
         BroadPhaseUnBuffer.Disable();
-        ViewDetect.Disable();
         // Before unpatching: no compile callback may forward a detour that is being removed.
         if (!SharedGenericRetarget.Disable()) Log.Info("Unofficial Patch: shared generic retarget listener could not be removed (inert).");
         List<MethodBase> sharedOurs = Harmony.GetAllPatchedMethods()

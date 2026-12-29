@@ -2,18 +2,19 @@ Unofficial Patch
 [b]Einen Fehler gefunden, den dieser Mod verursacht? Bitte melde ihn nicht in den Steam-Kommentaren, sondern als Issue auf GitHub: [url=https://github.com/UberMorgott/Cosmoteer-Mod-UnofficialPatch/issues]github.com/UberMorgott/Cosmoteer-Mod-UnofficialPatch/issues[/url][/b]
 
 [h1]Unofficial Patch[/h1]
-Unofficial Patch ist ein Versuch, Cosmoteer schneller zu machen und seine Leiden zu kurieren. Der Mod ist vor allem dafür gemacht, die Leistung im Einzel- und Mehrspielermodus zu steigern. Fehler, die unterwegs gefunden werden, werden ebenfalls behoben, daher „inoffizieller Patch“. Schiffe, Teile, Balance und Grafik bleiben Vanilla.
-[b]Benötigt [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3577650065]Yet Another Mod Loader[/url].[/b] Im Mehrspielermodus brauchen alle dieselbe Version des Mods.
+Unofficial Patch macht Cosmoteer im Einzel- und Mehrspielermodus schneller und behebt Fehler. Schiffe, Teile, Balance und Grafik bleiben 100 % Vanilla; alle Optimierungen sind standardmäßig aktiv und ohne visuellen Verlust.
+[b]Benötigt [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3577650065]Yet Another Mod Loader[/url].[/b] Im Mehrspielermodus brauchen alle dieselbe Version.
 
 [h2]Leistung[/h2]
-Ganzer Mod gegen Vanilla, Schlacht mit 40 Schiffen, Mittel über 60 Sekunden (vorläufige Messungen vor 0.3.0; 0.3.0 ergänzt weitere Grafik-, Physik- und Speicheroptimierungen): normale Geschwindigkeit 18,4 → 28,9 FPS; bei x8 7,6 → 21,2 FPS, Frame-p99 276 → 133 ms.
-Einzel-FPS-Werte unten sind ebenfalls vorläufige Messungen vor 0.3.0 in derselben Schlacht und sind ungefähr.
+Ganzer Mod gegen Vanilla, Schlacht mit 40 Schiffen, 60-s-Mittel (vorläufige Messungen vor 0.3.0; 0.3.0–0.3.1 ergänzen die Optimierungen unten): normal 18,4 → 28,9 FPS; bei x8 7,6 → 21,2 FPS, Frame-p99 276 → 133 ms. Einzel-FPS-Werte unten sind vorläufige Näherungen vor 0.3.0.
 [list]
 [*][b]Blaupausen-Schalter:[/b] Jeden Frame prüfte jedes Schiff die Schalter seiner Teile erneut, auch ohne Änderung. Jetzt nur nach einer Änderung. Nahansicht 152 → 552 FPS, Fernansicht 31,6 → 44,3 FPS, Fernansicht bei x8 21,2 → 23,9 FPS.
 [*][b]Hohe Geschwindigkeit im Einzelspieler (x2-x8):[/b] Wenn der PC nicht mithalten konnte, quetschte das Spiel bis zu 8 Schritte in einen Frame und das Bild fror fast ein. Jetzt laufen pro Frame nur so viele Schritte wie hineinpassen; langsamer als gewählt, aber flüssig. Mehrspieler unberührt. Bei x8: 7,7 → 17,6 FPS, Frame-p99 363 → 148 ms.
 [*][b]Schiffs-, Crew- und Indikator-Darstellung:[/b] Änderte sich ein Sprite, ging die ganze Schiffsebene neu an die GPU (~7 ms/Frame bei 40 Schiffen; Fernansicht 44,8 → 65,0 FPS, x8 23,3 → 26,7 FPS). Jetzt werden bei Schiffsteilen, statischer Crew und Schiffsindikatoren nur geänderte Bereiche hochgeladen und End-Entfernungen direkt gekürzt.
 [*][b]Direct3D-11-Zustandscache:[/b] Beim Zeichnen wurden unveränderte Shader, Konstantenpuffer, Texturen und Sampler wiederholt neu gebunden. Überflüssige Bindungen werden übersprungen und verzögerte Updates gebündelt — bei identischer Grafik.
-[*][b]Sprite-Farbupdates direkt im Speicher:[/b] Reine Farbänderungen (Hitzeleuchten, Anzeigen, Schadensblitze) berechneten das gesamte Sprite-Quad neu. Jetzt werden nur die vier Eckfarben direkt überschrieben, bit-identisch.
+[*][b]Sprite-Farbupdates direkt im Speicher:[/b] Reine Farbänderungen (Hitzeleuchten, Anzeigen, Schadensblitze) überschreiben nur die vier Eckfarben direkt, bit-identisch.
+[*][b]Gebündelte Hitzeleucht-Benachrichtigungen:[/b] Bei der Render-Glättung bündeln aktive Radiatoren nachgelagerte Hitzeleucht-Updates auf einmal pro Subnetz-Abfrage (Fan-out O(R*P) → O(P), mit gecachten Referenzprüfungen pro Radiator), bit-exakt und verlustfrei.
+[*][b]Dauerhafte Farbupdate-Abos:[/b] Farbgesteuerte Sprites bleiben in ruhigen Frames angemeldet statt sich ab- und anzumelden — kein Delegate-Array-Churn, ohne visuellen Verlust.
 [*][b]Unbenutzte Dach-Decal-Durchläufe:[/b] Render-Stufen ohne Dachtexturen (Böden, Geschütztürme, niedrige Details) überspringen das Löschen und Neuzeichnen des Dach-Decal-Ziels; Dächer, Wände, Asteroiden und Mod-Shader bleiben unverändert.
 [*][b]Wartende Hilfsthreads:[/b] Hilfsthreads hielten die CPU im Leerlauf beschäftigt. Jetzt schlafen sie bis Arbeit eintrifft; das Spiel läuft einige Prozent schneller.
 [*][b]Werte der Hitzeeffekte:[/b] Radiatoren und Wärmetauscher wurden jeden Frame geprüft, obwohl sie stabil waren. Jetzt ruhen sie bis zur nächsten Änderung. Nahansicht 441 → 542 FPS, Frame-p99 15,0 → 6,7 ms.
@@ -43,7 +44,7 @@ Einzel-FPS-Werte unten sind ebenfalls vorläufige Messungen vor 0.3.0 in derselb
 [*]GPU: NVIDIA GeForce RTX 5070 Ti, 16 GB VRAM, Treiber 617.14
 [*]Speicher: Fanxiang S880 4 TB, M.2 NVMe PCIe 4.0 x4 (bis zu 7300 MB/s Lesen / 6800 MB/s Schreiben)
 [*]Betriebssystem: Windows 11 IoT Enterprise LTSC 2024 (24H2), Build 26100.8037
-[*]Cosmoteer 0.30.5 (Steam-Build 26230688), Unofficial Patch 0.3.0 (vorläufige Benchmark-Werte vor 0.3.0)
+[*]Cosmoteer 0.30.5 (Steam-Build 26230688), Unofficial Patch 0.3.1 (vorläufige Benchmark-Werte vor 0.3.0)
 [/list]
 Alle Messungen und die gesamte Entwicklung fanden auf diesem PC statt.
 

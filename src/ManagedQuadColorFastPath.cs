@@ -8,6 +8,7 @@ using Cosmoteer.Ships.Rendering;
 using Halfling.Geometry;
 using Halfling.Graphics;
 using Halfling.Graphics.D3D11;
+using Halfling.Graphics.Null;
 using HarmonyLib;
 
 namespace UnofficialPatch;
@@ -20,7 +21,8 @@ namespace UnofficialPatch;
 /// Because <c>MakeQuad</c> uses <c>_color</c> solely as <c>sprite.VertexColor * _color</c> for <c>V1..V4.Color</c>,
 /// this patch replaces the <c>UpdateQuad</c> call inside <c>set_Color</c> to update only those four <see cref="Color"/>
 /// fields in-place when the quad is live on an <see cref="AtlasRangeArray"/> (under its array lock, without marking
-/// <c>_escaped</c>) or a native <see cref="D3D11DynamicGraphicsArray{T}"/>, incrementing <c>ChangeCount</c> identically.
+/// <c>_escaped</c>), a native <see cref="D3D11DynamicGraphicsArray{T}"/>, or headless
+/// <see cref="NullGraphicsManager.NullGraphicsArray{T}"/>, incrementing <c>ChangeCount</c> identically.
 /// Any edge case (null/disposed/subclassed quad, null sprite, unknown array, out-of-bounds index, lazily deferred
 /// <c>AnimationStartTime</c>/<c>AnimationSpeedFactor</c> mismatch, foreign Harmony owner) falls back to vanilla
 /// <c>UpdateQuad</c>. Strictly zero visual loss; render-only. Off: <c>UNOFFICIAL_PATCH_QUAD_COLOR_FAST_PATH=0</c>.
@@ -45,8 +47,10 @@ internal static class ManagedQuadColorFastPath
     private const string RotateUvsIlSha256 = "84C371082DB3269BF875CA56E8619C6B5636D9564429DED9877D321FFC17DCA5";
     private const string SetDataIlSha256 = "0FAD79703B0A80D946CDB21E6F3E7E61DFFC442609C8245E8083D16642BF23A1";
     private const string DynGetRefIlSha256 = "8BA5C590D65EF14B94C7AA8D75CF404B7C26E519EAF903F81BE46FD481BCD4E6";
+    private const string NullGetRefIlSha256 = "876CA9F9E5CDBF37E49B618C245902727E4A89F1698E8D751939286D0577CB34";
 
     private static readonly Type QuadType = typeof(AtlasQuadManager.InternalManagedAtlasQuad);
+    private static readonly Type NullArrayType = typeof(NullGraphicsManager.NullGraphicsArray<AtlasQuad>);
 
     internal static readonly MethodInfo Target = AccessTools.PropertySetter(typeof(ManagedShipQuad), nameof(ManagedShipQuad.Color))
         ?? throw new MissingMethodException(nameof(ManagedShipQuad), "set_Color");
@@ -96,6 +100,9 @@ internal static class ManagedQuadColorFastPath
     private static readonly MethodInfo DynGetRefMethod = AccessTools.Method(typeof(D3D11DynamicGraphicsArray<AtlasQuad>), nameof(D3D11DynamicGraphicsArray<AtlasQuad>.GetRef))
         ?? throw new MissingMethodException(nameof(D3D11DynamicGraphicsArray<AtlasQuad>), "GetRef");
 
+    private static readonly MethodInfo NullGetRefMethod = AccessTools.Method(NullArrayType, nameof(GraphicsArray<AtlasQuad>.GetRef))
+        ?? throw new MissingMethodException(NullArrayType.Name, "GetRef");
+
     private static readonly MethodInfo UpdateColorMethod = AccessTools.Method(typeof(ManagedQuadColorFastPath), nameof(UpdateColor))
         ?? throw new MissingMethodException(nameof(ManagedQuadColorFastPath), nameof(UpdateColor));
 
@@ -108,6 +115,8 @@ internal static class ManagedQuadColorFastPath
         AccessTools.PropertySetter(typeof(GraphicsList<AtlasQuad>), "Item"),
         AccessTools.PropertySetter(typeof(D3D11DynamicGraphicsArray<AtlasQuad>), "Item"),
         DynGetRefMethod,
+        AccessTools.PropertySetter(NullArrayType, "Item"),
+        NullGetRefMethod,
     ];
 
     internal static (MethodBase Target, Type Patch)[] Patches => Requested ? [(Target, typeof(ManagedQuadColorFastPath))] : [];
@@ -152,6 +161,7 @@ internal static class ManagedQuadColorFastPath
         Patcher.RequireIl(PatchProcessor.GetOriginalInstructions(RotateUvsMethod), RotateUvsIlSha256, "AtlasSprite.RotateQuadUVsAndTangents");
         Patcher.RequireIl(PatchProcessor.GetOriginalInstructions(SetDataMethod), SetDataIlSha256, "InternalManagedAtlasQuad.set_Data");
         Patcher.RequireIl(PatchProcessor.GetOriginalInstructions(DynGetRefMethod), DynGetRefIlSha256, "D3D11DynamicGraphicsArray<AtlasQuad>.GetRef");
+        Patcher.RequireIl(PatchProcessor.GetOriginalInstructions(NullGetRefMethod), NullGetRefIlSha256, "NullGraphicsArray<AtlasQuad>.GetRef");
     }
 
     /// <summary>Throws when the game changed or the hook is missing (rolls back every patch).</summary>
@@ -251,7 +261,8 @@ internal static class ManagedQuadColorFastPath
             pm.ChangeCount++;
             return true;
         }
-        if (array.GetType() == typeof(D3D11DynamicGraphicsArray<AtlasQuad>))
+        Type arrayType = array.GetType();
+        if (arrayType == typeof(D3D11DynamicGraphicsArray<AtlasQuad>) || arrayType == NullArrayType)
         {
             if ((uint)index >= (uint)array.Size) return false;
             ref readonly AtlasQuad existing = ref array.GetRef(index, readOnly: true);

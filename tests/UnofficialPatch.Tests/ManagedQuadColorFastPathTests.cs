@@ -10,6 +10,7 @@ using Cosmoteer.Ships.Rendering;
 using Halfling.Geometry;
 using Halfling.Graphics;
 using Halfling.Graphics.D3D11;
+using Halfling.Graphics.Null;
 using Halfling.IO;
 using Halfling.Timing;
 using Halfling.Windows.D3D11;
@@ -21,6 +22,7 @@ using D3DBuffer = SharpDX.Direct3D11.Buffer;
 
 namespace UnofficialPatch.Tests;
 
+[Collection("Harmony")]
 public sealed class ManagedQuadColorFastPathTests : IDisposable
 {
     private readonly Warp _warp = new();
@@ -156,14 +158,84 @@ public sealed class ManagedQuadColorFastPathTests : IDisposable
         }
     });
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void DeferredAnimFieldsOnNonAnimatedSpriteFallBackToVanilla(bool useRangeArray) => Patched(() =>
+    [Fact]
+    public void FastPathAlsoWorksOnNullGraphicsArray() => Patched(() =>
     {
-        GraphicsList<AtlasQuad> testList = useRangeArray
-            ? AtlasRangeUpload.CreateRangeList(_warp.Gfx)
-            : new GraphicsList<AtlasQuad>(_warp.Gfx, 32, PerformanceMode.Dynamic);
+        var nullGfx = CreateNullGraphicsManager();
+        var nullList = new GraphicsList<AtlasQuad>(nullGfx, 32, PerformanceMode.Dynamic);
+        var vanillaList = new GraphicsList<AtlasQuad>(_warp.Gfx, 32, PerformanceMode.Dynamic);
+        try
+        {
+            Assert.Equal(typeof(NullGraphicsManager.NullGraphicsArray<AtlasQuad>), nullList.InternalArray.GetType());
+            AtlasQuadManager nullManager = CreateManager(nullList);
+            AtlasQuadManager vanillaManager = CreateManager(vanillaList);
+            AtlasSprite sprite = MakeSprite(new Color(0.875f, 0.33333334f, 0.125f, 0.9f), mirrorU: true, mirrorV: false, uvRot: 1);
+
+            var fast = new ManagedShipQuad(nullManager, sprite, extraUVRot: 2, flipU: true,
+                new Vector2(3.25f, -7.5f), new Vector2(0.5f, -0.25f), Direction.FromDegrees(37.5f),
+                shipScale: 1.5f, color: Color.White, inflation: 0.01f, animSpeedFactor: 1.25f, gameClock: null);
+            var reference = new ManagedShipQuad(vanillaManager, sprite, extraUVRot: 2, flipU: true,
+                new Vector2(3.25f, -7.5f), new Vector2(0.5f, -0.25f), Direction.FromDegrees(37.5f),
+                shipScale: 1.5f, color: Color.White, inflation: 0.01f, animSpeedFactor: 1.25f, gameClock: null);
+
+            Color[] colors =
+            [
+                new(0.25f, 0.5f, 0.75f, 0.125f),
+                new(0f, 1f, 0.33333334f, 0.003921569f),
+                new(1.5f, -0.0f, 0.9999999f, 1f),
+                new(float.NaN, 0.5f, 0.25f, 0.75f),
+                Color.White,
+            ];
+
+            foreach (Color next in colors)
+            {
+                uint beforeChange = nullManager.ChangeCount;
+                fast.Color = next;
+                reference._color = next;
+                reference.UpdateQuad();
+
+                Assert.Equal(beforeChange + 1, nullManager.ChangeCount);
+                Assert.Equal(vanillaManager.ChangeCount, nullManager.ChangeCount);
+                Assert.Equal(ToBytes(vanillaList[0]), ToBytes(nullList[0]));
+            }
+
+            // Direct fast-path verification (proves NullGraphicsArray takes the fast path rather than falling back).
+            var directColor = new Color(0.1f, 0.2f, 0.3f, 0.4f);
+            fast._color = directColor;
+            Assert.True(ManagedQuadColorFastPath.TryFastUpdateColor(fast));
+            reference._color = directColor;
+            reference.UpdateQuad();
+            Assert.Equal(ToBytes(vanillaList[0]), ToBytes(nullList[0]));
+
+            // Assigning identical color is a no-op.
+            uint stableCount = nullManager.ChangeCount;
+            fast.Color = directColor;
+            Assert.Equal(stableCount, nullManager.ChangeCount);
+
+            // Disposed NullGraphicsArray (Size == 0) falls back cleanly.
+            nullList.InternalArray.Dispose();
+            Assert.False(ManagedQuadColorFastPath.TryFastUpdateColor(fast));
+        }
+        finally
+        {
+            nullList.Dispose();
+            vanillaList.Dispose();
+        }
+    });
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void DeferredAnimFieldsOnNonAnimatedSpriteFallBackToVanilla(int arrayKind) => Patched(() =>
+    {
+        bool useRangeArray = arrayKind == 0;
+        GraphicsList<AtlasQuad> testList = arrayKind switch
+        {
+            0 => AtlasRangeUpload.CreateRangeList(_warp.Gfx),
+            1 => new GraphicsList<AtlasQuad>(_warp.Gfx, 32, PerformanceMode.Dynamic),
+            _ => new GraphicsList<AtlasQuad>(CreateNullGraphicsManager(), 32, PerformanceMode.Dynamic),
+        };
         var vanillaList = new GraphicsList<AtlasQuad>(_warp.Gfx, 32, PerformanceMode.Dynamic);
         try
         {
@@ -337,6 +409,15 @@ public sealed class ManagedQuadColorFastPathTests : IDisposable
             ManagedQuadColorFastPath.SetForeign(null);
             own.Unpatch(ManagedQuadColorFastPath.Target, HarmonyPatchType.All, own.Id);
         }
+    }
+
+    private static NullGraphicsManager CreateNullGraphicsManager()
+    {
+        var gfx = (NullGraphicsManager)RuntimeHelpers.GetUninitializedObject(typeof(NullGraphicsManager));
+#pragma warning disable CA1816
+        GC.SuppressFinalize(gfx);
+#pragma warning restore CA1816
+        return gfx;
     }
 
     private static AtlasQuadManager CreateManager(GraphicsList<AtlasQuad> list)

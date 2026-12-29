@@ -24,11 +24,7 @@ using Xunit;
 
 namespace UnofficialPatch.Tests;
 
-/// <summary>Runs alone: temporarily spies on pooled collection deinitializers and patches real game methods.</summary>
-[CollectionDefinition(nameof(NonSimUpdateAllocTests), DisableParallelization = true)]
-public sealed class NonSimUpdateAllocSerial;
-
-[Collection(nameof(NonSimUpdateAllocTests))]
+[Collection("Harmony")]
 public sealed class NonSimUpdateAllocTests
 {
     private const string TestId = "morgott.unofficialpatch.tests.nonsimupdatealloc";

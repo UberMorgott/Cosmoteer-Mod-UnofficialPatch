@@ -9,6 +9,7 @@ using Xunit;
 
 namespace UnofficialPatch.Tests;
 
+[Collection("Harmony")]
 public class BlueprintEvaluationScopeTests
 {
     [Fact]

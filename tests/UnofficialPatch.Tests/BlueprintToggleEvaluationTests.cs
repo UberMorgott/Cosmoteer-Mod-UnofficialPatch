@@ -17,6 +17,7 @@ using Xunit;
 
 namespace UnofficialPatch.Tests;
 
+[Collection("Harmony")]
 public class BlueprintToggleEvaluationTests : IDisposable
 {
     private const string ForeignId = "performance.tests.foreign-blueprint-leaf";

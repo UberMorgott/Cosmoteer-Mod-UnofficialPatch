@@ -11,6 +11,7 @@ using Xunit;
 
 namespace UnofficialPatch.Tests;
 
+[Collection("Harmony")]
 public sealed class SmoothedActiveSetTests : IDisposable
 {
     private const string StubId = "performance.tests.smoothed-active-set";

@@ -14,6 +14,7 @@ using Xunit;
 
 namespace UnofficialPatch.Tests;
 
+[Collection("Harmony")]
 public sealed class MultiColorMaxTests : IDisposable
 {
     private const string HarmonyId = "performance.tests.multicolor-max";

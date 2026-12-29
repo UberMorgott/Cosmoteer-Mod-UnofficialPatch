@@ -53,7 +53,10 @@ internal static class SmoothedActiveSet
     internal static (MethodBase Target, Type Patch)[] Targets =>
         [(Target, typeof(SmoothedActiveSet)), (RemoveTarget, typeof(RemovalHook)), .. Setters.Select(s => ((MethodBase)s, typeof(SetterHook)))];
 
-    internal static (MethodBase Target, Type Patch)[] Patches => Requested ? Targets : [];
+    internal static (MethodBase Target, Type Patch)[] Patches =>
+        Requested ? Targets :
+        ThermalValueCoalesce.Requested ? [(Target, typeof(SmoothedActiveSet))] :
+        [];
 
     private static MethodInfo Method(Type type, string name) =>
         AccessTools.Method(type, name) ?? throw new MissingMethodException(type.Name, name);
@@ -219,16 +222,19 @@ internal static class SmoothedActiveSet
         }
     }
 
-    /// <summary>Native Update for awake values only; same delta, order and enumerator semantics.</summary>
-    public static bool Prefix(PartSmoothedValue.SmoothedValueManager __instance, SceneRoot root)
+    /// <summary>Native Update for awake values only; same delta, order and enumerator semantics. Also scopes <see cref="ThermalValueCoalesce"/>.</summary>
+    public static bool Prefix(PartSmoothedValue.SmoothedValueManager __instance, SceneRoot root, out ThermalValueCoalesce.ScopeToken __state)
     {
-        if (!_frameValidated)
+        __state = ThermalValueCoalesce.Enter(__instance);
+        if (!Requested || !_frameValidated)
         {
-            if (Volatile.Read(ref _unvalidatedRun) == 0) Volatile.Write(ref _unvalidatedRun, 1);
+            if (Requested && Volatile.Read(ref _unvalidatedRun) == 0) Volatile.Write(ref _unvalidatedRun, 1);
             return true;
         }
         return Step(__instance, float.IsNaN(root.Clock.DeltaTime) ? ((Time)0f) : root.Clock.DeltaTime);
     }
+
+    public static void Finalizer(ThermalValueCoalesce.ScopeToken __state) => ThermalValueCoalesce.Exit(__state);
 
     /// <summary>False after running the awake values; true (run native) when the bookkeeping failed.</summary>
     internal static bool Step(PartSmoothedValue.SmoothedValueManager __instance, float num)

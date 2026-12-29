@@ -16,7 +16,7 @@ using Xunit;
 
 namespace UnofficialPatch.Tests;
 
-[Collection(nameof(SubnetworkQueryIterTests))]
+[Collection("Harmony")]
 public sealed class SubnetworkQueryIterTests
 {
     private const string TestId = "morgott.unofficialpatch.tests.subnetworkqueryiter";

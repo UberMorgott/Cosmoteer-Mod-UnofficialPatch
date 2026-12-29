@@ -9,6 +9,7 @@ using Xunit;
 
 namespace UnofficialPatch.Tests;
 
+[Collection("Harmony")]
 public class PlayerMoneyTests
 {
     private static PlayerState NewPlayer(int index)

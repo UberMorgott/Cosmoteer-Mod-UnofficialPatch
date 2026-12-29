@@ -12,6 +12,7 @@ using Xunit;
 
 namespace UnofficialPatch.Tests;
 
+[Collection("Harmony")]
 public class ThrusterAccelerationCacheTests
 {
     private const string TestId = "morgott.unofficialpatch.tests";

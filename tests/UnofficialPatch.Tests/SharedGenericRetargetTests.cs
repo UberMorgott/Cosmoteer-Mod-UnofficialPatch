@@ -19,11 +19,7 @@ using Xunit;
 
 namespace UnofficialPatch.Tests;
 
-/// <summary>Runs alone: toggles the process-wide retarget listener and depends on tiered compilation timing.</summary>
-[CollectionDefinition(nameof(SharedGenericRetargetTests), DisableParallelization = true)]
-public sealed class SharedGenericRetargetSerial;
-
-[Collection(nameof(SharedGenericRetargetTests))]
+[Collection("Harmony")]
 public sealed class SharedGenericRetargetTests
 {
     private const string TestId = "morgott.unofficialpatch.tests.retarget";
@@ -126,7 +122,7 @@ public sealed class SharedGenericRetargetTests
         try
         {
             MethodBase[] shared = PatcherShared();
-            Assert.Equal(13, shared.Length); // BoundingPoints, StatusTempDispose<Part>, SplitAlloc toggle RemoveAll, 7 SubnetworkQueryIter, 3 ContiguityAlloc; update when adding one
+            Assert.Equal(14, shared.Length); // BoundingPoints, StatusTempDispose<Part>, SplitAlloc toggle RemoveAll, 7 SubnetworkQueryIter, 3 ContiguityAlloc, ThermalValueCoalesce; update when adding one
             Assert.True(SharedGenericRetarget.Enable(shared, out string? error), error);
             foreach (MethodBase target in shared)
             {

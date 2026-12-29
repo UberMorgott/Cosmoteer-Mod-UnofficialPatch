@@ -14,6 +14,7 @@ using Xunit;
 
 namespace UnofficialPatch.Tests;
 
+[Collection("Harmony")]
 public class MapNodeTextTests
 {
     private static MapNode NewNode() => (MapNode)RuntimeHelpers.GetUninitializedObject(typeof(MapNode));
