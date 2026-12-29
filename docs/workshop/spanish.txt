@@ -6,39 +6,44 @@ Unofficial Patch es un intento de acelerar Cosmoteer y curar sus males. Está he
 [b]Requiere [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3577650065]Yet Another Mod Loader[/url].[/b] En multijugador todos necesitan la misma versión del mod.
 
 [h2]Rendimiento[/h2]
-Mod completo frente a vanilla, batalla de 40 naves, media de 60 segundos: velocidad normal 18,4 → 28,9 FPS; a x8 7,6 → 21,2 FPS, peores fotogramas 276 → 133 ms.
-Mejoras a continuación, de mayor a menor ganancia. Cada una se midió por separado en la misma batalla en el sistema de prueba de abajo. Todas las cifras proceden de una medición preliminar y son aproximadas.
+Mod completo frente a vanilla, batalla de 40 naves, media de 60 s (mediciones preliminares anteriores a 0.3.0; 0.3.0 añade nuevas optimizaciones de gráficos, física y memoria): velocidad normal 18,4 → 28,9 FPS; a x8 7,6 → 21,2 FPS, p99 de fotograma 276 → 133 ms.
+Las cifras individuales de abajo también son mediciones preliminares anteriores a 0.3.0 en la misma batalla y son aproximadas.
 [list]
-[*][b]Interruptores de plano:[/b] en cada fotograma, cada nave volvía a comprobar los interruptores de sus piezas, aunque nada hubiera cambiado. Ahora solo ocurre después de un cambio. Vista cercana 152 → 552 FPS, vista lejana 31,6 → 44,3 FPS, vista lejana a x8 21,2 → 23,9 FPS.
-[*][b]Velocidad rápida en un jugador (x2-x8):[/b] cuando el ordenador no daba abasto, el juego metía hasta 8 pasos de juego en cada fotograma y la imagen casi se congelaba. Ahora cada fotograma ejecuta solo los pasos que caben, así que el juego va más lento que la velocidad elegida pero sigue fluido. El multijugador no se ve afectado. A x8: 7,7 → 17,6 FPS, peores fotogramas 363 → 148 ms.
-[*][b]Brillo por calor:[/b] tuberías de calor, intercambiadores de calor y radiadores se recoloreaban con cada mínimo cambio de calor, unos 19.000 sprites por fotograma. Ahora un brillo solo se recolorea cuando su color cambia de forma visible (en un paso de color). Flota en movimiento 60,5 → 127,3 FPS, peores fotogramas 36,4 → 21,3 ms.
-[*][b]Dibujo de naves:[/b] cuando cambiaba un solo sprite de una nave, toda la capa de la nave se volvía a enviar a la tarjeta gráfica (unos 7 ms por fotograma con 40 naves a la vista). Ahora solo se envían las partes cambiadas. Vista lejana 44,8 → 65,0 FPS, vista lejana a x8 23,3 → 26,7 FPS.
-[*][b]Hilos auxiliares inactivos:[/b] los hilos auxiliares del juego mantenían ocupado el procesador mientras esperaban trabajo. Ahora duermen y despiertan en cuanto llega trabajo, dejando más potencia del procesador para el trabajo real. El juego va unos pocos por ciento más rápido.
-[*][b]Valores de efectos de calor:[/b] los efectos de radiadores e intercambiadores de calor se comprobaban en cada fotograma, aunque la mayoría ya se habían estabilizado. Ahora los valores estables descansan hasta que algo cambia. Vista cercana 441 → 542 FPS, peores fotogramas 15,0 → 6,7 ms.
-[*][b]Colisiones de objetos rápidos:[/b] tras cada impacto de proyectil, el juego volvía a comprobar los unos 4.900 contactos en un solo núcleo del procesador. Ahora las comprobaciones se ejecutan en todos los núcleos, y las repetidas solo cubren los unos 300 contactos que cambiaron. Los resultados de las colisiones son idénticos.
-[*][b]Contorno de la nave:[/b] tras cualquier pieza destruida, el contorno de la nave se recalculaba desde cero. Ahora se conserva cuando la pieza destruida no puede cambiarlo, y el propio recálculo repite menos trabajo.
-[*][b]Inicio y parada de efectos:[/b] cuando un sonido, efecto, rayo o tripulante empezaba o se detenía, el juego lo buscaba de forma lenta en una lista de miles de objetos. Ahora usa una búsqueda mucho más rápida.
-[*][b]Rayos:[/b] cada rayo comprobaba cientos de piezas de su propia nave a las que nunca puede alcanzar. Ahora esas piezas se omiten. Los impactos y el daño no cambian.
-[*][b]Actualización de la construcción:[/b] cada pieza destruida provocaba un recorrido de toda la nave para actualizar los trabajos de construcción, aunque no hubiera nada en cola. Ahora se omite si la cola está vacía (unos 1 ms por paso de juego en una batalla de 40 naves).
-[*][b]Calcomanías de naves rotas:[/b] cuando una nave se partía, cada calcomanía se buscaba por su nombre, letra por letra. Ahora se usa una tabla ya preparada (unos 0,5 ms por paso de juego en una batalla de 40 naves).
-[*][b]Menos tirones cortos:[/b] el juego se detiene brevemente para limpiar la memoria que ya no necesita. Muchos sitios que creaban datos desechables en cada fotograma o en cada paso (interruptores de piezas, etiquetas del mapa galáctico, capas de música silenciadas, propulsores, partículas del minimapa, comprobaciones de nebulosas, efectos de estado, naves que se parten, sonidos, dibujo) ahora los reutilizan, así que estas pausas llegan con menos frecuencia. La música suena exactamente igual.
+[*][b]Interruptores de plano:[/b] se recomprobaban en cada fotograma aunque nada cambiara; ahora solo tras un cambio. Vista cercana 152 → 552 FPS, lejana 31,6 → 44,3 FPS, lejana x8 21,2 → 23,9 FPS.
+[*][b]Velocidad rápida en un jugador (x2-x8):[/b] cuando el PC no daba abasto, el juego metía hasta 8 pasos por fotograma y casi se congelaba. Ahora solo ejecuta los pasos que caben: más lento que lo elegido, pero fluido. Multijugador intacto. A x8: 7,7 → 17,6 FPS, p99 de fotograma 363 → 148 ms.
+[*][b]Dibujo de naves, tripulación e indicadores:[/b] al cambiar un sprite, toda la capa volvía a la GPU (~7 ms/fotograma con 40 naves; vista lejana 44,8 → 65,0 FPS, x8 23,3 → 26,7 FPS). Ahora solo se suben los rangos modificados en piezas, tripulación estática e indicadores.
+[*][b]Caché de estado Direct3D 11:[/b] el renderizado reasignaba sin cesar shaders, búferes, texturas y samplers sin cambios. Ahora omite enlaces redundantes y agrupa actualizaciones con salida idéntica.
+[*][b]Color de sprites en el sitio:[/b] los cambios solo de color (brillos, luces, destellos de daño) reconstruían todo el quad con trigonometría. Ahora solo sobrescriben los 4 colores de vértice, bit a bit idénticos.
+[*][b]Pases innecesarios de calcomanías de techo:[/b] las etapas que no leen texturas de techo (suelos, torretas, detalles bajos) omiten limpiar y redibujar ese objetivo; techos, muros, asteroides y shaders con mods mantienen el pase original.
+[*][b]Hilos auxiliares inactivos:[/b] ocupaban la CPU esperando trabajo; ahora duermen hasta que llega, acelerando el juego unos puntos porcentuales.
+[*][b]Valores de efectos de calor:[/b] los efectos estables de radiadores e intercambiadores descansan hasta que algo cambia. Vista cercana 441 → 542 FPS, p99 de fotograma 15,0 → 6,7 ms.
+[*][b]Colisiones y broadphase de física:[/b] los ~4.900 contactos se comprueban en todos los núcleos y solo se repiten ~300 cambiados; retirar y mover cuerpos usa tabla O(1) sin búsquedas lineales ni duplicados. Colisiones idénticas.
+[*][b]Contorno de la nave:[/b] se conserva si la pieza destruida no puede cambiarlo y el recálculo repite menos trabajo.
+[*][b]Inicio y parada de efectos:[/b] sonidos, efectos, rayos y tripulación usan una búsqueda mucho más rápida.
+[*][b]Rayos:[/b] omiten cientos de piezas de su propia nave que nunca pueden alcanzar. Impactos y daño iguales.
+[*][b]Actualización de construcción:[/b] se omite si la cola está vacía (~1 ms/paso con 40 naves).
+[*][b]Calcomanías de naves rotas:[/b] tabla lista en vez de búsqueda letra por letra (~0,5 ms/paso).
+[*][b]Menos tirones cortos:[/b] muchas rutas frecuentes (consultas de subredes, puntería y rayos secundarios, divisiones y contigüidad de naves, actualizaciones fuera de simulación, fugas de pools, interruptores, mapa galáctico, capas de música silenciadas, propulsores, minimapa, nebulosas, estados, sonidos, dibujo) reutilizan memoria y devuelven colecciones, reduciendo pausas de limpieza. La música suena igual.
 [/list]
 
 [h2]Corrección de errores[/h2]
 [list]
-[*][b]Desincronizaciones en multijugador:[/b] el dinero del jugador, las misiones de entrega de las estaciones y la tripulación que trabaja en la tarea de otra nave podían cambiarse desde dos sitios a la vez, de modo que las partidas de los jugadores podían separarse. Ahora estos cambios se aplican uno a uno en un orden fijo.
-[*][b]La mezcla de colores RGB Max[/b] tomaba el valor de color más pequeño en lugar del más grande y producía colores rotos. Corregido.
-[*]El registro del mod escribe cada 10 segundos un breve resumen de red (bloqueos, ping por jugador) para ayudar a encontrar la causa del lag en multijugador.
+[*][b]Desincronizaciones multijugador:[/b] dinero, misiones de entrega y tripulación en otra nave se aplican uno a uno en orden fijo.
+[*][b]Mezcla RGB Max:[/b] tomaba el mínimo en lugar del máximo y rompía colores. Corregido.
+[*][b]Fugas en consultas físicas:[/b] pruebas de punto y rayos dejaban datos locales de hilo y callbacks sin limpiar; ahora se limpian siempre.
+[*][b]Botón de noticias del menú:[/b] podía ocultarse al volver a la pantalla de título o cambiar el fondo si las noticias ya estaban cargadas. Corregido.
+[*][b]Anclas de efectos en pool:[/b] reutilizan la referencia débil existente en vez de crear una nueva cada vez.
+[*]El registro escribe cada 10 s un resumen de red (bloqueos, ping) para diagnosticar el lag.
 [/list]
 
 [h2]Sistema de prueba[/h2]
 [list]
-[*]CPU: AMD Ryzen 7 9800X3D, 8 núcleos / 16 hilos, 4,7 GHz base, hasta 5,2 GHz en boost
-[*]RAM: 64 GB DDR5 (2 × 32 GB ADATA AX5U6000C3032G), funcionando a 4800 MT/s
-[*]GPU: NVIDIA GeForce RTX 5070 Ti, 16 GB de VRAM, controlador 617.14
-[*]Almacenamiento: Fanxiang S880 4 TB, M.2 NVMe PCIe 4.0 x4, hasta 7300 MB/s de lectura / 6800 MB/s de escritura según el fabricante
-[*]Sistema operativo: Windows 11 IoT Enterprise LTSC 2024 (24H2), compilación 26100.8037
-[*]Cosmoteer 0.30.5 (compilación de Steam 26230688), Unofficial Patch 0.2.20
+[*]CPU: AMD Ryzen 7 9800X3D, 8 núcleos / 16 hilos, 4,7 GHz base, hasta 5,2 GHz boost
+[*]RAM: 64 GB DDR5 (2 × 32 GB ADATA AX5U6000C3032G), 4800 MT/s
+[*]GPU: NVIDIA GeForce RTX 5070 Ti, 16 GB VRAM, controlador 617.14
+[*]Almacenamiento: Fanxiang S880 4 TB, M.2 NVMe PCIe 4.0 x4 (7300 MB/s lectura / 6800 MB/s escritura)
+[*]SO: Windows 11 IoT Enterprise LTSC 2024 (24H2), compilación 26100.8037
+[*]Cosmoteer 0.30.5 (Steam 26230688), Unofficial Patch 0.3.0 (mediciones preliminares anteriores a 0.3.0)
 [/list]
 Todas las mediciones y todo el desarrollo se hicieron en este PC.
 

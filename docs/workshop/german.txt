@@ -6,39 +6,44 @@ Unofficial Patch ist ein Versuch, Cosmoteer schneller zu machen und seine Leiden
 [b]Benötigt [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3577650065]Yet Another Mod Loader[/url].[/b] Im Mehrspielermodus brauchen alle dieselbe Version des Mods.
 
 [h2]Leistung[/h2]
-Ganzer Mod gegen Vanilla, Schlacht mit 40 Schiffen, Mittel über 60 Sekunden: normale Geschwindigkeit 18,4 → 28,9 FPS; bei x8 7,6 → 21,2 FPS, schlechteste Frames 276 → 133 ms.
-Die Verbesserungen unten, größter Gewinn zuerst. Jede wurde einzeln in derselben Schlacht auf dem Testsystem unten gemessen. Alle Zahlen stammen aus einem vorläufigen Durchlauf und sind ungefähr.
+Ganzer Mod gegen Vanilla, Schlacht mit 40 Schiffen, Mittel über 60 Sekunden (vorläufige Messungen vor 0.3.0; 0.3.0 ergänzt weitere Grafik-, Physik- und Speicheroptimierungen): normale Geschwindigkeit 18,4 → 28,9 FPS; bei x8 7,6 → 21,2 FPS, Frame-p99 276 → 133 ms.
+Einzel-FPS-Werte unten sind ebenfalls vorläufige Messungen vor 0.3.0 in derselben Schlacht und sind ungefähr.
 [list]
-[*][b]Blaupausen-Schalter:[/b] Jeden Frame prüfte jedes Schiff die Schalter seiner Teile erneut, auch wenn sich nichts geändert hatte. Jetzt geschieht das nur nach einer Änderung. Nahansicht 152 → 552 FPS, Fernansicht 31,6 → 44,3 FPS, Fernansicht bei x8 21,2 → 23,9 FPS.
-[*][b]Hohe Geschwindigkeit im Einzelspieler (x2-x8):[/b] Wenn der Computer nicht mithalten konnte, quetschte das Spiel bis zu 8 Spielschritte in jeden Frame und das Bild fror fast ein. Jetzt führt jeder Frame nur so viele Schritte aus, wie hineinpassen; das Spiel läuft dann langsamer als die gewählte Geschwindigkeit, bleibt aber flüssig. Der Mehrspielermodus ist nicht betroffen. Bei x8: 7,7 → 17,6 FPS, schlechteste Frames 363 → 148 ms.
-[*][b]Hitzeleuchten:[/b] Wärmerohre, Wärmetauscher und Radiatoren wurden bei jeder winzigen Hitzeänderung neu eingefärbt, etwa 19.000 Sprites pro Frame. Jetzt wird ein Leuchten nur neu eingefärbt, wenn sich seine Farbe sichtbar ändert (um eine Farbstufe). Fahrende Flotte 60,5 → 127,3 FPS, schlechteste Frames 36,4 → 21,3 ms.
-[*][b]Schiffsdarstellung:[/b] Änderte sich ein Sprite eines Schiffs, wurde die ganze Schiffsebene erneut an die Grafikkarte gesendet (etwa 7 ms pro Frame bei 40 Schiffen im Bild). Jetzt werden nur die geänderten Teile gesendet. Fernansicht 44,8 → 65,0 FPS, Fernansicht bei x8 23,3 → 26,7 FPS.
-[*][b]Wartende Hilfsthreads:[/b] Die Hilfsthreads des Spiels hielten den Prozessor beschäftigt, während sie auf Arbeit warteten. Jetzt schlafen sie und wachen auf, sobald Arbeit kommt; so bleibt mehr Prozessorleistung für die eigentliche Arbeit. Das Spiel läuft einige Prozent schneller.
-[*][b]Werte der Hitzeeffekte:[/b] Effekte von Radiatoren und Wärmetauschern wurden jeden Frame geprüft, obwohl die meisten schon zur Ruhe gekommen waren. Jetzt ruhen solche Werte, bis sich etwas ändert. Nahansicht 441 → 542 FPS, schlechteste Frames 15,0 → 6,7 ms.
-[*][b]Kollisionen schneller Objekte:[/b] Nach jedem Geschosstreffer prüfte das Spiel alle etwa 4.900 Kontakte erneut auf einem Prozessorkern. Jetzt laufen die Prüfungen auf allen Kernen, und Wiederholungen betreffen nur die etwa 300 Kontakte, die sich geändert haben. Die Kollisionsergebnisse sind identisch.
-[*][b]Schiffsumriss:[/b] Nach jedem zerstörten Teil wurde der Umriss des Schiffs komplett neu berechnet. Jetzt bleibt er erhalten, wenn das zerstörte Teil ihn nicht ändern kann, und die Neuberechnung selbst erledigt weniger doppelte Arbeit.
-[*][b]Starten und Stoppen von Effekten:[/b] Wenn ein Sound, Effekt, Strahl oder Crewmitglied startete oder stoppte, durchsuchte das Spiel eine Liste von Tausenden Objekten auf die langsame Art. Jetzt wird eine viel schnellere Suche verwendet.
-[*][b]Strahlen:[/b] Jeder Strahl prüfte Hunderte Teile seines eigenen Schiffs, die er nie treffen kann. Diese Teile werden jetzt übersprungen. Treffer und Schaden bleiben gleich.
-[*][b]Bauauftrags-Aktualisierung:[/b] Jedes zerstörte Teil löste einen Durchlauf durch das ganze Schiff aus, um Bauarbeiten zu aktualisieren, auch wenn nichts in der Warteschlange war. Jetzt wird das bei leerer Warteschlange übersprungen (etwa 1 ms pro Spielschritt in einer Schlacht mit 40 Schiffen).
-[*][b]Decals zerbrochener Schiffe:[/b] Wenn ein Schiff zerbrach, wurde jedes Decal über seinen Namen gesucht, Buchstabe für Buchstabe. Jetzt wird eine fertige Tabelle verwendet (etwa 0,5 ms pro Spielschritt in einer Schlacht mit 40 Schiffen).
-[*][b]Weniger kurze Ruckler:[/b] Das Spiel hält kurz an, um Speicher aufzuräumen, den es nicht mehr braucht. Viele Stellen, die jeden Frame oder jeden Schritt Wegwerfdaten erzeugten (Teile-Schalter, Beschriftungen der Galaxiekarte, stummgeschaltete Musikspuren, Triebwerke, Partikel auf der Minikarte, Nebelprüfungen, Statuseffekte, zerbrechende Schiffe, Sounds, Darstellung), verwenden sie jetzt wieder, daher kommen diese Pausen seltener. Die Musik klingt genau gleich.
+[*][b]Blaupausen-Schalter:[/b] Jeden Frame prüfte jedes Schiff die Schalter seiner Teile erneut, auch ohne Änderung. Jetzt nur nach einer Änderung. Nahansicht 152 → 552 FPS, Fernansicht 31,6 → 44,3 FPS, Fernansicht bei x8 21,2 → 23,9 FPS.
+[*][b]Hohe Geschwindigkeit im Einzelspieler (x2-x8):[/b] Wenn der PC nicht mithalten konnte, quetschte das Spiel bis zu 8 Schritte in einen Frame und das Bild fror fast ein. Jetzt laufen pro Frame nur so viele Schritte wie hineinpassen; langsamer als gewählt, aber flüssig. Mehrspieler unberührt. Bei x8: 7,7 → 17,6 FPS, Frame-p99 363 → 148 ms.
+[*][b]Schiffs-, Crew- und Indikator-Darstellung:[/b] Änderte sich ein Sprite, ging die ganze Schiffsebene neu an die GPU (~7 ms/Frame bei 40 Schiffen; Fernansicht 44,8 → 65,0 FPS, x8 23,3 → 26,7 FPS). Jetzt werden bei Schiffsteilen, statischer Crew und Schiffsindikatoren nur geänderte Bereiche hochgeladen und End-Entfernungen direkt gekürzt.
+[*][b]Direct3D-11-Zustandscache:[/b] Beim Zeichnen wurden unveränderte Shader, Konstantenpuffer, Texturen und Sampler wiederholt neu gebunden. Überflüssige Bindungen werden übersprungen und verzögerte Updates gebündelt — bei identischer Grafik.
+[*][b]Sprite-Farbupdates direkt im Speicher:[/b] Reine Farbänderungen (Hitzeleuchten, Anzeigen, Schadensblitze) berechneten das gesamte Sprite-Quad neu. Jetzt werden nur die vier Eckfarben direkt überschrieben, bit-identisch.
+[*][b]Unbenutzte Dach-Decal-Durchläufe:[/b] Render-Stufen ohne Dachtexturen (Böden, Geschütztürme, niedrige Details) überspringen das Löschen und Neuzeichnen des Dach-Decal-Ziels; Dächer, Wände, Asteroiden und Mod-Shader bleiben unverändert.
+[*][b]Wartende Hilfsthreads:[/b] Hilfsthreads hielten die CPU im Leerlauf beschäftigt. Jetzt schlafen sie bis Arbeit eintrifft; das Spiel läuft einige Prozent schneller.
+[*][b]Werte der Hitzeeffekte:[/b] Radiatoren und Wärmetauscher wurden jeden Frame geprüft, obwohl sie stabil waren. Jetzt ruhen sie bis zur nächsten Änderung. Nahansicht 441 → 542 FPS, Frame-p99 15,0 → 6,7 ms.
+[*][b]Kollisionen und Physik-Broadphase:[/b] Nach jedem Treffer prüfte das Spiel alle ~4.900 Kontakte auf einem Kern; jetzt auf allen Kernen und wiederholt nur ~300 geänderte. Entfernen und Bewegen von Physik-Objekten nutzt nun O(1)-Unbuffering ohne lineare Suche und Duplikate. Identische Kollisionen.
+[*][b]Schiffsumriss:[/b] Bleibt erhalten, wenn ein zerstörtes Teil ihn nicht ändern kann, und die Neuberechnung macht weniger doppelte Arbeit.
+[*][b]Starten und Stoppen von Effekten:[/b] Sounds, Effekte, Strahlen und Crew nutzen eine viel schnellere Suche statt Listen-Durchlauf.
+[*][b]Strahlen:[/b] Überspringen Hunderte Teile des eigenen Schiffs, die sie nie treffen können. Treffer und Schaden unverändert.
+[*][b]Bauauftrags-Aktualisierung:[/b] Wird bei leerer Warteschlange nach Teilverlust übersprungen (~1 ms/Schritt bei 40 Schiffen).
+[*][b]Decals zerbrochener Schiffe:[/b] Fertige Tabelle statt Buchstabe-für-Buchstabe-Suche (~0,5 ms/Schritt).
+[*][b]Weniger kurze Ruckler:[/b] Viele heiße Pfade, die ständig Wegwerfdaten erzeugten oder Pool-Listen leckten (Subnetz-Abfragen, Zielerfassung und Sekundärstrahlen, Schiffsteilungen, Kontiguität und Hüllkreise, Nicht-Sim-Updates, Pool-Lecks, Teile-Schalter, Galaxiekarte, stumme Musikspuren, Triebwerke, Minikarte, Nebel, Statuseffekte, Sounds, Zeichnen), nutzen Speicher nun wieder und geben Pools frei. Die Musik klingt genau gleich.
 [/list]
 
 [h2]Fehlerbehebungen[/h2]
 [list]
-[*][b]Desyncs im Mehrspielermodus:[/b] Spielergeld, Lieferaufträge von Stationen und Crew, die am Auftrag eines anderen Schiffs arbeitet, konnten von zwei Stellen gleichzeitig geändert werden, sodass die Spiele der Spieler auseinanderlaufen konnten. Diese Änderungen werden jetzt nacheinander in fester Reihenfolge angewendet.
-[*][b]Die Farbmischung RGB Max[/b] nahm den kleinsten statt den größten Farbwert und erzeugte kaputte Farben. Behoben.
-[*]Das Mod-Log schreibt alle 10 Sekunden eine kurze Netzwerkübersicht (Hänger, Ping pro Spieler), um die Ursache von Lags im Mehrspielermodus zu finden.
+[*][b]Desyncs im Mehrspielermodus:[/b] Spielergeld, Stations-Lieferaufträge und Crew an fremden Schiffen werden jetzt nacheinander in fester Reihenfolge angewendet.
+[*][b]Farbmischung RGB Max[/b] nahm den kleinsten statt größten Wert und erzeugte falsche Farben. Behoben.
+[*][b]Physik-Abfrage-Lecks:[/b] Punkt- und Strahltests ließen Thread-lokale Trefferdaten und Callback-Referenzen stehen; jetzt sicher geleert.
+[*][b]News-Button im Titelbildschirm:[/b] Konnte bei Rückkehr oder Hintergrundwechsel verschwinden, wenn News schon geladen waren. Behoben.
+[*][b]Gepoolte Effekt-Anker:[/b] Wiederverwendete Effekt-Anker behalten jetzt ihre vorhandene WeakReference statt jedes Mal eine neue anzulegen.
+[*]Das Mod-Log schreibt alle 10 Sekunden eine Netzwerkübersicht (Hänger, Ping pro Spieler) zur Lag-Diagnose.
 [/list]
 
 [h2]Testsystem[/h2]
 [list]
 [*]CPU: AMD Ryzen 7 9800X3D, 8 Kerne / 16 Threads, 4,7 GHz Basistakt, bis zu 5,2 GHz Boost
-[*]RAM: 64 GB DDR5 (2 × 32 GB ADATA AX5U6000C3032G), läuft mit 4800 MT/s
+[*]RAM: 64 GB DDR5 (2 × 32 GB ADATA AX5U6000C3032G), 4800 MT/s
 [*]GPU: NVIDIA GeForce RTX 5070 Ti, 16 GB VRAM, Treiber 617.14
-[*]Speicher: Fanxiang S880 4 TB, M.2 NVMe PCIe 4.0 x4, laut Hersteller bis zu 7300 MB/s Lesen / 6800 MB/s Schreiben
+[*]Speicher: Fanxiang S880 4 TB, M.2 NVMe PCIe 4.0 x4 (bis zu 7300 MB/s Lesen / 6800 MB/s Schreiben)
 [*]Betriebssystem: Windows 11 IoT Enterprise LTSC 2024 (24H2), Build 26100.8037
-[*]Cosmoteer 0.30.5 (Steam-Build 26230688), Unofficial Patch 0.2.20
+[*]Cosmoteer 0.30.5 (Steam-Build 26230688), Unofficial Patch 0.3.0 (vorläufige Benchmark-Werte vor 0.3.0)
 [/list]
 Alle Messungen und die gesamte Entwicklung fanden auf diesem PC statt.
 

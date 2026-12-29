@@ -1,90 +1,61 @@
 # Unofficial Patch mod: open tasks
 
-## Default-on review (2026-11-03): pending game runs
+Current release: **0.3.0** (`f9e2e77`, Cosmoteer `0.30.5`).
+Every shipped optimization is ON by default (except the two explicit opt-in
+experiments: `UNOFFICIAL_PATCH_GLOW_QUANTIZE` and
+`UNOFFICIAL_PATCH_BEAM_FROZEN`). Diagnostic flags (`FP_STATS`, `FP_THREADS`,
+`TOI_VERIFY`, `BEAM_FROZEN_ORACLE`) remain off.
 
-Rule (user): every module with a real benefit ON by default, no-benefit modules deleted. Deleted (03441c2 + next commit):
-CULL_CADENCE, RAYCAST_SCRATCH, SP_CATCHUP (superseded by TICK_BUDGET), BEAM_PARALLEL mode, BEAM_TARGET_MEMO.
-Diagnostics stay off: VIEW_DETECT, FP_STATS, FP_THREADS (pool-size experiment), TOI_VERIFY, BEAM_FROZEN_ORACLE.
+## v0.3.0 benchmark rerun & Workshop refresh
 
-- [ ] BEAM_FROZEN default-on candidate (code: flip `BeamFrozen.IsRequested` to `!= "0"`; still SP-only). Needs, in order:
-  1. explicit user OK that combat results differ from vanilla (all beams of a tick see the start-of-step world;
-     Codex 2026-11-03: not game-rule-neutral);
-  2. clean matched A/B x8 interleaved (Bench, `.game-lock`) on current main: tick median, frame p99, alloc/GC,
-     actual sim speed (the -11% in FIXES predates BEAM_OWN_SKIP / TOI_INCREMENTAL);
-  3. det-x8 3000 ticks: ON/ON and OFF/OFF self-determinism; oracle vs workers 1/2/8;
-  4. MP: a party-wide Frozen/native choice for the whole session (env flag and compatibility fallback are per client
-     today, `BeamFrozen.Bind`), worker modes widened from Creative to `AuditedMode` as a separate change, then two-instance
-     mp-stand with every tick hash equal. Codex review of the flip diff.
-- [ ] Server GC (`unofficial-patch-server-gc.txt` opt-in): mixed bench (p99 -18%, GC pause -71%, but worst frame +33%,
-  spikes 0.9 -> 3.0/min, more RAM) and it edits the game's runtimeconfig, which outlives the mod. User decision:
-  keep opt-in, make default, or delete.
+- [ ] Run clean matched A/B benchmarks on a quiet PC (after reboot) comparing
+  vanilla vs `0.3.0`: `bench.exe` on `scenarios\fleet-combat.json` (x1 and x8,
+  variants `base+fh,perf+fh`, frame-hash capture enabled) plus moving-fleet /
+  far-view.
+- [ ] Refresh headline performance numbers (currently preliminary pre-0.3.0
+  measurements) in `README.md`, `mod.rules`, and all 8 `docs/workshop/*.txt`
+  files.
+- [ ] Capture fresh same-tick screenshots (`docs/workshop_screens/*`) for
+  vanilla vs `0.3.0` at the same sim tick and camera (x1 and x8), labeled with
+  tick, instant FPS, and 60 s run average.
+- [ ] Publish Workshop update (`-dependency 3577650065`, visibility unchanged,
+  `-dry-run` first) with updated content, texts, preview, and refreshed
+  screenshots.
 
-## Workshop 0.2.19 release handoff (2026-11-03)
+## `BEAM_FROZEN` decision & flaky test
 
-Done: plain-language texts (no flag names, no kill-switch mention, no dev jargon) in `docs/workshop/*.txt` (8 langs) + in-game `mod.rules` Description; "Test system" block; 0.2.19 deployed locally (DLL sha256 12ACB9A9...C72CBD = 5ed5ccb build, after the default-on review deletions). Workshop NOT updated.
+- [ ] Root-cause and fix flaky
+  `BeamFrozenTests.WorkersMatchOracleBitForBit(workers: 1, seed: 3)` (failed
+  2/4 `qgate` runs under load; suspect timing assertion `p.Serial < o.Serial`
+  in `BeamFrozenTests.cs`).
+- [ ] Re-measure `UNOFFICIAL_PATCH_BEAM_FROZEN=1` on `0.3.0` main (clean
+  matched A/B x8 interleaved: tick median, frame p99, alloc/GC, actual sim
+  speed; the prior -11% figure predates `BEAM_OWN_SKIP`, `TOI_INCREMENTAL`,
+  and Wave 1-3).
+- [ ] Decide fate of `BEAM_FROZEN`:
+  - If a real gain remains: verify `det-x8` 3000-tick self-determinism, oracle
+    vs workers 1/2/8, party-wide MP session contract + `AuditedMode`,
+    two-instance `mp-stand` tick-hash parity, and Codex review before enabling
+    by default.
+  - If no meaningful gain remains: delete the module.
 
-- [ ] Clean rerun after reboot (quiet PC): `bench.exe` on `scenarios\fleet-combat.json` (x1) and the x8 copy (`speed: 8`), variants `base+fh,perf+fh`, `-def 'fh=BENCH_FRAME_HASH=1;BENCH_FRAME_HASH_EVERY=300;BENCH_RENDER_DET=1'` (draft script: scratchpad `ws2\run.ps1`, aborted on user stop).
-- [ ] TODO placeholders to refresh from that rerun: headline numbers (x1 18.4→28.9 FPS, 12.9→17.5 steps/s; x8 7.6→21.2 FPS, slowest 1% 276→133 ms; garbage -65%) in all 8 `docs/workshop/*.txt` + `mod.rules`; Test system line (CPU/RAM/GPU/OS/Cosmoteer 0.30.5 Steam build 26230688/mod version) if anything changed.
-- [ ] Same-tick screenshots (replace `docs/workshop_screens/*`): vanilla and mod captured at the same sim tick (`.frame-<tick>.png` from the frame-hash capture), same camera, x1 and x8; label = tick + game counter's instant FPS for that frame + separately "run average (60 s): …". Crop/resize/label only. Texts already describe shots this way.
-- [ ] Then ONE Workshop update: content + texts + preview + new screenshots, `-dependency 3577650065`, visibility unchanged, `-dry-run` first; confirm the tool replaces (not drops/duplicates) screenshots.
+## Multiplayer verification
 
-**Paused by the user on 2026-10-31. Do not run further optimization, experiments or automatic continuation until explicitly resumed. Consolidated English handoff: [AI-HANDOFF-2026-10-31.md](docs/AI-HANDOFF-2026-10-31.md). The FPS objective is not achieved; installed mod remains 0.2.1.**
+- [ ] Live MP lobby test with `0.3.0` on all sides (`ModifiesGameplay = true`:
+  mixed lobbies are not supported).
+- [ ] `InputDelay` (reverted from shipped set, preserved in `fa119fc`;
+  `NetTelemetry` remains shipped): only revisit with >=3 clients + a bursty
+  latency/loss profile and without `/(1-loss)` inflation on the max-based
+  estimate.
+- [ ] Mod-only parallel race (content mod wiring a converter trigger in
+  parallel bucket -24/-25 into `StatusValueRegulator`,
+  `Emitter.OnFireTriggered`, or `TriggeredPartSwap`): revisit only on a
+  confirmed report.
 
-Scope (user, 2026-10-28): this is the single "unofficial patch" mod: every fixable game problem goes here
-(FPS, GC spikes, freezes, netcode/input delay, GC runtimeconfig). No separate Netcode mod. All MP players have identical mods.
-Planned: write System.GC.Server to runtimeconfig (if bench A/B wins) + a self-removing startup hook in the game folder that
-reverts the runtimeconfig change and deletes itself when this mod is uninstalled/disabled.
+## Parked experiments
 
-Baseline (MP, fog off, 144 cap, 20 s trace 2026-10-28): 36 GCs (8-39 ms pauses, ~620 ms), 1.8 GB alloc (~90 MB/s).
-Top allocators: GetToggleMode delegate 429 MB (patched), DeWintersTC.Shields closures 243 MB, galaxy map labels 201 MB,
-NVorbis 154 MB, ThrusterManager dict 138 MB.
-
-- [x] Patch BaseBlueprintPartNetworkPort.UpdateOperational delegate alloc (d5f9b0c, f670567), deployed to Mods\UnofficialPatch
-- [ ] A/B profile after game restart, same save/camera/cap: MB/s, GC pauses, frame time p95/p99
-- [ ] Live check: MP lobby with the mod on all sides (ModifiesGameplay = true: mixed lobbies no longer supported)
-- [x] Other GetToggleMode sites (BlueprintPartStatProvider.UpdateOperational 32.9 MB/20 s, BlueprintPartNetworkToggle.UpdateToggleFromRules): same ldftn/newobj shape, folded into PortToggleMode (fa0c213), not deployed
-- [x] Music: muted layers seek NVorbis every buffer (~193 MB/20 s); DeferredSeekStream wraps the "music" factory, replays last two seeks on read (bit-identical, Codex-reviewed), not deployed
-- [ ] A/B profile of music + toggle patches in game (alloc MB/s, GC pauses)
-- [x] ThrusterManager.CalculateMaximumAccelerationAndRampTimeCached: skip throwaway dict for non-cached directions, presize (31685f3, bd1a7a5), not deployed
-- [x] CareerGameModeManager.GetMapNodeText: cache base text suffix, invalidate on language/rules reload (ecc3645, dc38e4e), not deployed
-- [x] Vanilla desync: PlayerState.AddMoney from parallel buckets (-13 crew trade delivery on home ship, -17 pre-purchase refund) lost updates; PlayerMoney defers to per-sim pending sum, flushed in SimRoot.ExecuteQueued prefix (Index order), not deployed
-- [x] Vanilla desync: ResourceTransferJob.DeliverResources:1433 / PickupResources:1330 call Sim.Mode.OnResourceTradeDelivery/Pickup from bucket -13 -> CareerSimModeManager -> station-offered DeliverResourcesObjective Count/TargetCount (saved, hashed, clamped). MissionTrade prefix defers both via EnqueueDeterministic(crew.Form.EnqueueDeterministicID) like vanilla EventHub (Codex-agreed); mod.rules ModifiesGameplay = true, not deployed
-- [x] Audit bucket -13 cross-ship writes (2026-10-28): DeliverResources/PickupResources to a foreign sink/source NOT racy: OnCrewArrived runs inline only for crew on its home ship at a home-ship part (ShipCrew.UpdatePostMovement), off-ship and SpaceCrew arrivals are EnqueueDeterministic; external destinations are part-less space points. -17 prepurchase refunds/expiry already deferred (_RemoveFinishedJobs), Airlock eject deferred, anticipated/requested deltas Interlocked/locked. Real gap: UpdatePostMovement gates (UnassignJob, Arrived) lack UpdateCrewJobs' `job.Ship == Ship` check -> foreign job mutated on home ship's thread. ForeignJobArrival transpiler swaps both gates (Codex-agreed), not deployed
-- [x] Audit remaining parallel buckets (2026-10-28, static, selective; Codex-agreed: no further race in the checked vanilla paths, no code). -10 SetThrusterActivations: own-ship writes, command state EnqueueDeterministic, nebula pathfinder ThreadLocal. -6 FireWeaponsAsyncStep: weapon-local reload/_wantsToFire, firing in -5 serial. -14 UpdateCrewJobs: inline UpdateJob only home ship + own job, Sim.Rand only in deferred branch, RefillO2Job valid only for SpaceCrew. -15 JobManager: Ship.Rand drawn serially, nested AsyncGetCrewForNextJob read-only per index, assignment deferred. 16 AimWeapons: per-weapon seed, TurretWeapon first-targeter deferred. 6 Statuses: hit/media effects deferred. -24/-25 converters: per-ship managers, vanilla trigger sinks safe. Nested loops (ResourceManager:3186/3458, JobManager:635, ShipCrewManager:830/835) per-index/locked. Render 8/10/12/15: ExecuteOnSceneThread/EnqueueNonDeterministic/SetNeedsReBoundThreadSafe. Job.Cancel(returnPrePurchased) callers all serial (inputs, AI -19, construction -16, deactivation, hit effects)
-- [ ] Mod-only race (not fixed, Codex-agreed; revisit on a confirmed case): a content mod wiring a converter trigger (fired inline in parallel -24/-25) into StatusValueRegulator (StatusApplicator:322 Sim.Rand for PickingMode.Random, inline MultiMediaEffectNode + RandomMediaEffect Sim.Rand Get/SetState), Emitter.OnFireTriggered (bullets: Sim.Rand, ObjectID.NewRandom, scene adds) or TriggeredPartSwap (RemovePart/CreatePart, PlayerInput) desyncs/crashes even with identical mods. Vanilla wires StatusValueRegulator only to PartTimer (-26 serial). Options: defer converters' Triggered invoke (universal, shifts vanilla timing) or prefix the three sinks (no vanilla change, enumerated)
-- [x] ParticleEffect._IsOnMiniview boxed Vector2 into IShape (62 MB/20 s): call RotRect.Contains directly (6301d14, Codex-approved); IL pins now culture-invariant (af5998e), not deployed
-- [ ] `TempHashSet<T>` recycle Clear wipes peak-size buckets (~3.6% main + 3.4% workers, SearchForSources): trim-on-recycle NOT shipped (Codex agreed). Microbench: saves ~0.5-2 us/recycle only if peaks never recur; recurring peaks -> 2x slower + 0.1-25 GB garbage. Needs joint (Capacity, Count at recycle) + peak recurrence per pooled instance and real Clear time from a profile first. Order proof holds (.NET 10 HashSet enumerates entries[0.._count), freelist LIFO, Resize copies in order) but copy ctor/ToHashSet (ConstructFrom) clones freelist holes only for small capacity -> copies of sets with holes are capacity-dependent; only SourceInfo/SinkInfo sets audited (membership-only), `TempHashSet<int>` (20 sites) not
-- [x] Report DeWintersTC.Shields allocations/CPU and desync risks to its author (Workshop comments 569301473354157040, 569301473354157050; 2026-10-28)
-- [x] MP lockstep freezes (2026-10-29, Codex-agreed formula): vanilla MPHostManager.CalculateInputTickDelay sums the two SMALLEST mean-RTT/(1-loss) estimates, so a far/jittery player is under-covered and its late InputTick stalls every peer (IsReadyForTick). InputDelay prefix: two LARGEST connections, each max of vanilla's 20-ping window (_returnedPings; pings are reliable, so samples include resends), same loss term/factor/clamp, infinity saturates to Max; raise at once, lower 1 tick per 5 s (Stopwatch) of lower targets with >=5 samples, no overdue ping, same connection count. ReceivePingReturn IL-pinned as sample contract. NetTelemetry (log only, all peers, every 10 s): stalls count/total/max incl. open one, per-player arrival slack histogram, host delay applied/target/vanilla + per-connection rtt mean/max/loss. Not deployed
-- [x] 2-instance LAN stand (Bench src\MpRunner.cs, 2026-10-29, 120 s windows, joiner impaired 20-160 ms uniform one-way both dirs + 3% loss): vanilla delay mean 11.1 ticks (8-14), InputDelay 18.4 (16-22), stalls 0 in both, every InputTick arrived 6+ ticks early; clean link: vanilla 2, InputDelay 2.05 (2-4), stalls 0. So on 1 jittery connection the patch only adds ~7 ticks (~230 ms) control latency. CurrentUnreliableMessageLossRate read 0.38-0.47 under 3% loss (NetworkMessenger:2350 counts message-ID gaps from reordering as drops), so /(1-loss) inflates vanilla and ours. Codex: keep InputDelay unreleased
-- [x] InputDelay reverted from the shipped patch set (2026-10-29): design + code + tests live in fa119fc (src/InputDelay.cs, tests InputDelayTests.cs); reason = stand above (+~7 ticks / ~230 ms control lag, stalls 0 vs vanilla 0). NetTelemetry kept, host line now logs vanilla `_inputTickDelay`; its tests moved to NetTelemetryTests.cs. Restore with `git show fa119fc` for the A/B below
-- [ ] InputDelay A/B before any release: >=3 clients with one far/jittery (the largest-vs-smallest case, needs host + 3 instances), a bursty/spike profile (uniform emulator cannot), and a variant without /(1-loss) on the max-based estimate. Ship telemetry alone if the delay part never wins
-- [ ] Live MP check of InputDelay: compare stall time vs applied delay from the 10 s log lines (host + clients), mixed latency lobby
-- [ ] Solo vs MP trace on the same save to explain flat solo FPS
-- [x] Roof rendering repeated a spatial cursor search per visible ship even with the hide-roof key released. RoofOpacity moves only the key check before the read-only query; target and three dependency IL pins, 3072 state combinations per culture. Six SP zoom A/B runs on 24 ships/90576 parts: far median FPS essentially unchanged, p99 about 2% lower, varying background CPU; no confirmed release gain. See docs/bench-2026-10-30.md.
-- [x] MultiColor RGBMode.Max used Vector3.Min with a negative-infinity seed, yielding invalid RGB for finite sources. MultiColorMax replaces only that Max callback operation; caller and callback IL pinned, actual-component regression tests. No vanilla Data rules use RGB Max in the inspected install; this is a mod-facing correctness fix, not an FPS claim.
-- [ ] Zoom slowdown remains: fresh x8 far-view trace attributes about 66% of main-thread sampled wall time to update and 33% to drawing; D3D11 Draw/DrawInterleaved buffer copying is about 15.6%. Investigate upload reuse and per-frame blueprint/smoothed-value work with matched A/B; existing color setters already suppress equal finite writes. Do not infer a GPU-only cause or remove simulation work from these samples.
-- [x] Shader constant dirty checks boxed float/vector/color/matrix values. ShaderConstantBoxing changes eight concrete D3D11 updates to equivalent typed equality, with caller/helper/equality IL guards, native-buffer parity and allocation regressions. Included in local 0.2.1.
-- [x] PartGraphics clean draws removed many BeforeDraw handlers individually, producing quadratic delegate arrays. BeforeDrawUnsubscribe batches only these removals between native mutation/snapshot barriers, preserving order, flags, nested draws and detach behavior. Real-publisher tests include large mixed survivors, exceptions and weak references. Included in local 0.2.1.
-- [ ] Heavy-map FPS remains the active goal (user, 2026-10-30): identify the dominant time cost, not only allocation. Local 0.2.1 improves GC and p99, but does not establish 600 FPS on heavy scenes. Profile current 24 Meteor ships/90576 parts and real saves; separate update/draw callback time, worker waits, uploads and remaining frame overhead before choosing the next patch.
-- [ ] Follow-up CPU candidates (2026-10-30): blueprint port polling is 17% inclusive main-thread sampled wall time (62,256 port callbacks/frame); drawing is about 35% overall. Snapshot bulk copying is excluded after inconclusive eight-arm testing. Exact native UI-toggle direct evaluation passed full checks (152 tests) and eight clean-profile game arms: far FPS +5.9%, but unequal background CPU and higher close worst-frame/GC/memory metrics prevent a no-regression claim. Source candidate 0.2.3 is held, not installed; 0.2.1 remains installed. Other gameplay mods are now disabled in user settings with a verified backup. See docs/late-save-investigation-2026-10-30.md.
-- [ ] Atlas upload path: fresh clean trace locates 16.6% main-thread sampled wall time in memory copying, mostly atlas drawing. Atlas capacity is 334.7 MB versus 222.4 MB live. Native Static upload experiment 0.2.4 is opt-in only and shows no screening-pair gain; do not enable/install it. Investigate guarded partial updates only after mutation/inlining/lifetime coverage is proven. See the atlas section in the investigation notes.
-- [ ] Below-x1 remains unreproduced on the provided late saves: faithful `stuck`/cooperative autosave restore one local agent and maintain x8; `223` auto-selects x1 through AutoSlowWhenEnemySpotted=1. Generated 40-Algorithm combat reproduces actual x0.354 with selected x8. Native CPU profiling identifies beam raycasts/target validation and geometry rebuilding. A default-off owned-SP cull-cursor fix reduced the end empty-object backlog about 80%, but four screening runs show only about 3% median FPS gain within run spread and no p99 gain; one control required an annotated launch. Do not promote it as an FPS solution. Saved-world cause, full acceptance and MP evidence remain incomplete. See docs/performance-acceptance-2026-10-30.md and docs/late-save-investigation-2026-10-30.md.
-- [ ] Own mods: installed Autofleet RangeCache/AsteroidMasks are already weak-key caches and Belts skips ships without belts; the earlier suspected leaks/ticks are not established. Autofleet still decodes hundreds of stasis junk records at startup with zero automated agents (865 records / 10.7 s in save `7`); separate this temporary startup cost from steady-state frame cost before changing it.
-- [ ] GitHub repo UberMorgott/UnofficialPatch + push, workshop texts/preview, release
-- [ ] Native raycast scratch lifetime (2026-10-31; opt-in prototype RaycastScratch deleted 2026-11-03: no measured benefit; the vanilla defect stays open, a narrow default-on fix needs a proven gain): the data-returning PhysicsExtensions.RayCastFirst clears s_condition instead of s_dataCondition and leaves s_hitData. Headless native proof confirms retained closure/hit payload, stale data after a miss, and cross-world nested filter corruption. Default-off 0.2.8 prototype `59d1932` passed full gate, native cleanup/nesting regressions and actual-game scratch cleanup. Paused reload off/on runs `920c1fb1deb82b9f`/`5645f2fcc962fe13` both had zero alive old GameRoot/SimRoot references; old-world retention and the reported FPS cause remain unproven. First failed saving attempt was preserved; corrected diagnostic drained native blockers without overriding them. Frame/GC A/B remains required before installation. Do not claim same-world reentrancy: native DynamicTree traversal stacks are not reentrant. See D:/tmp/cosmoteer-raycast-retention-probe-20261031/proof.json.
-- [x] Scoped beam target memo (prototype deleted 2026-11-03: no measured gain; its target-graph audit lives on in BeamParallel.QueryGraphVetted): 0.2.11 `cb33f0f` passed 35,323,284 actual native identity comparisons but its exploratory AB/BA showed no performance gain. Allocation profiles located repeated compatibility-method resolution. Resolution-only fix 0.2.12 `c4a6eb8` passed clean full gate/Release and actual-game `c796d8389a05d7ac`: 30,781,197 native comparisons, zero mismatches, bound/ready throughout. New A/B/B was stopped before final A after proving Bench omitted native per-ship load RNG seeds; preserve raw results as exploratory, not matched-initial-state evidence. Bench `3708669` now seeds loading before crew construction and records actual tick boundaries; fresh cache A/B remains pending. Keep off/uninstalled; Career/MP and full acceptance remain unproven.
-- [ ] Zoom-dependent idle slowdown reproduced with seeded Bench: 40 Algorithm ships, no AI/combat, unchanged 207,000 parts. Close `754fad73c62fc78f`: 86.89 FPS / actual x7.893 / mean Draw callback 0.704 ms; far `3639b699c9970362`: 24.33 FPS / x5.340 / Draw 16.667 ms. Both strict accepted/focused, no speed override or pause; one run per camera, absolute windows differ by five starting ticks. Profile the far render path before a patch; beam memo is off and no gain is claimed. Artifacts: Bench/out/stuck-20261030/acceptance/seeded-idle-40-zoom.
-- [ ] Atlas owner lock prototype 0.2.13 `ee159ea` passed clean gates/Release, 75 focused cases and actual activation. Strict untraced four-run AB/BA completed: median FPS 25.09 to 25.54 (+1.8%), actual sim +3.1%, p99 -1.9%, p95 +0.5%, allocation rate +2.4%. Both dedicated arms had less background CPU than their controls; the small shift is not robust acceleration evidence and does not fix the zoom collapse. All arms retained 614 expected backend owners/Ready/focus, unchanged 207,000 parts and no overrides. Keep default-off/uninstalled. Next read-only census measures byte-identical atlas writes and unchanged upload intervals; preserve native Mark/setter/ChangeCount semantics. Bench `ce4e372` records actual backend; `ccc4eb1` records owned trace metadata/private collector logs and explicit provider requests.
-- [ ] Interior hull rebuild census: corrected Bench `6778f30` completed actual game `92467810fabfe8c7`: 14,936 removals, 5,700 strict geometric candidates, 1,688 matched episodes all with identical ordered hull/circle bits. Read-only diagnostic; no geometry was changed. Still need successful-exit null-versus-already-rebuilt cache counts and complete point-domain/pool/alias proof before implementing preservation. First refused binding attempt is preserved. No performance gain established.
-- [ ] Atlas write census 0.2.14 `934af84` / Bench `5cb0320`: clean full gates/Releases, 73 focused observer cases; actual traced run `4ce3f32dc8a8badf` completed with 40 idle ships/207,000 unchanged parts, full rendering/focus and no overrides. Measured 17,971,313 writes: zero byte-identical, 17,958,461 different, 12,852 unknown; 208,975 successful intervals: zero identical, 184,511 different, 24,464 unknown; observer errors zero. Do not implement simple duplicate suppression on this evidence. Audit field/layout semantics and analyze explicitly collected CLR contention stacks next. Diagnostic timings are excluded; full acceptance remains unmet and installed 0.2.1 is unchanged. Evidence: `Bench/out/stuck-20261030/acceptance/atlas-write-census-idle-40-far/census-summary.json`.
-- [ ] Atlas latch hot-path candidate 0.2.15 `74a7133`: removes only the redundant shared latch write per mutation, preserving startup release publication, the guard and all owner locking. Independent actual-diff review approved; 86 focused cases and fresh zero-advisory full gate/zero-warning Release passed. Frozen DLL SHA-256 `6B0C6B04CAAE8DC48D4CA22DD57A9A7D88D720A80961F9BCB4B102BFEB51659D`. Untraced strict A/B/B/A completed under `Bench/out/stuck-20261030/acceptance/atlas-latch-abba-40-far`; all four arms pass explicit hash/activation/rendering/speed/scene/contamination validation. Median FPS 25.77 to 25.68 (-0.32%), actual speed -0.57%, p99 +2.37%, allocation rate +0.22%, total GC pause +2.93%. No meaningful gain or camera fix; keep off and uninstalled, no more latch/lock-primitive tuning on this evidence. Initial pre-launch cancellation and all accepted arms are preserved; see `comparison.json` and `validated-arms.json`. Next separate diagnostic uses native scheduled-CPU samples/CSwitch on installed 0.2.1 rather than treating EventPipe sampled ancestry as CPU or wait time.
-- [ ] Native scheduled-CPU evidence: installed 0.2.1 run `235d54d495b675b3` / PID 24184 completed WPR CPU.Verbose recording and stopped it; main TID 32104 is predominantly scheduled (277.06 ms off-CPU/18 s). Steady kernel samples: Draw 40.70%, MemmoveInternal 19.32% main inclusive, native atlas/crew copy ancestry confirmed. Seven workers spend 60.59% inclusive samples under SpinWait, but outer/inner attribution is unresolved. See `D:/tmp/cosmoteer-native-kernel-cpu-20261031/findings.md` and Bench `acceptance/native-cpu-idle-40-far/capture-summary.json`; diagnostic timing excluded. Next source-grounded candidate copies only the live Dynamic atlas prefix at the native upload point, with no per-quad hooks or generic GAME detours. Preserve native flush/state/Map/Unmap/dirty order, capacity and draw semantics; simple pre-upload/temporary size mutation are rejected. Co-design pending in agent-link request; no implementation or performance claim yet.
-- [ ] Copy follow-up (2026-10-31): native Draw cloning is mechanically proven and helper `c259113` has 13 passing order/exception/ABI cases, but no game integration or GPU execution. Live-prefix shortening stays blocked on mapped-resource lifetime/reentrancy proof; structural-only gating would avoid per-quad Data.set hooks, not every quad lifecycle hook. Do not enable it. Actual D3D11 full-length copy screening rejected AVX2 streaming stores: no improvement at 1/4/16 MiB, 66 staging readbacks passed (`D:/tmp/cosmoteer-gpu-copy-screen-20261031`). Global ship/pass tint hoisting is also rejected because it is already a shader uniform. Next decisive measurement is a read-only Color-only / Color+other / Other-only partition of existing atlas write census, with schema5 boundary evidence; no provider getter calls or upload suppression. User clarified that Codex uses its own subagents for review, not agent-link.
-
-## User decisions 2026-11-03 (for the clean rerun after reboot)
-
-- BEAM_FROZEN: re-measure on the clean machine; if a real gain remains -> default ON in all modes (combat differing from vanilla is accepted; MP synced since all players run the same mod; still verify det-x8 + mp-stand). No gain -> delete.
-- Server GC: user wants it fixed so there are NO downsides (worst frame +33%, spikes x3, runtimeconfig edit that survives mod removal). Investigate cause (e.g. DATAS / GCDynamicAdaptationMode, heap count, gen0 budget, concurrent GC) and a way to apply without leaving game files changed after mod removal. Ship default-on only if every metric is no worse than workstation GC; else delete.
-- Bench still references deleted CullCadence / BeamTargetMemo by name: fix before the rerun.
-- Flaky: BeamFrozenTests.WorkersMatchOracleBitForBit(workers: 1, seed: 3) failed 2/4 qgate runs under load (suspect timing assert `p.Serial < o.Serial`, BeamFrozenTests.cs:~156). Root-cause and fix.
+- [ ] Parked branch `perf/sim-thread`: review, resume, or clean up when ready.
+- [ ] `TempHashSet<T>` trim-on-recycle: not shipped; revisit only with
+  profiled `(Capacity, Count)` recurrence and real `Clear` time evidence.
+- [ ] `UNOFFICIAL_PATCH_GLOW_QUANTIZE`: keep opt-in (off by default) to
+  preserve a strictly zero-visual-loss baseline unless visual policy changes.
