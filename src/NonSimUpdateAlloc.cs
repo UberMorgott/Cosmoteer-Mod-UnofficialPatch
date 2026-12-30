@@ -5,7 +5,11 @@ using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
 using Cosmoteer.Resources;
+using Cosmoteer.Simulation;
 using Cosmoteer.Simulation.MediaEffects;
+using Halfling.Geometry;
+using Halfling.Geometry.Containers;
+using Halfling.Geometry.Containers2D;
 using Halfling.Performance;
 using Halfling.Pooling;
 using Halfling.Scene2D;
@@ -23,8 +27,11 @@ namespace UnofficialPatch;
 /// <item><c>ArcShieldEffect.BatchedArcShieldRenderer.Update</c>: wraps the body in
 /// <c>try / finally { tempList?.Dispose(); }</c> so the lazily allocated <c>TempList&lt;ArcShieldEffect&gt;</c> is
 /// returned to its pool.</item>
-/// <item><c>SimNuggetManager.Update</c>: replaces the per-frame <c>new HashSet&lt;Nugget&gt;()</c> in fog-of-war dot
-/// scanning with <c>TempHashSet&lt;Nugget&gt;.Alloc()</c> and <c>try / finally { tempSet.Dispose(); }</c>.</item>
+/// <item><c>SimNuggetManager.Update</c>: preserves dynamic nugget interpolation, <c>!IsUsingDots</c> early return,
+/// and deterministic radar refresh; bypasses the empty <c>GeoTree</c> scan when <c>_addableDotsTreeKeys.Count == 0</c>;
+/// and eliminates per-frame <c>HashSet&lt;Nugget&gt;</c>, boxed <c>IReadOnlyList</c> enumerator, per-radar-circle
+/// <c>Predicate&lt;Nugget&gt;</c> closure, and <c>OrderBy</c> allocations via pooled <c>TempHashSet</c>/<c>TempList</c>
+/// while flushing discovered dots in exact <c>UniqueID</c> order.</item>
 /// </list>
 /// Off: <c>UNOFFICIAL_PATCH_NONSIM_UPDATE_ALLOC=0</c>.
 /// </summary>
@@ -39,6 +46,8 @@ internal static class NonSimUpdateAlloc
     private const string ShipPrimitiveBatchUpdateEffectsIlSha256 = "B753FA0116D54779009C049AA32E933805D5F803EC1D3BEB32BEA8C936752E88";
     private const string BatchedArcShieldUpdateIlSha256 = "7B22ED8DF056CACAD3C76AEB05EFED9201F5C553CC9061A9C60F8C0401FA1C4F";
     private const string SimNuggetUpdateIlSha256 = "B70F3D56ACE6F8332C2B2442228396FC0D52E7C342B5D53592EF125FA4070802";
+    private const string SimNuggetDetFindAddableDotsIlSha256 = "BB3129A8AFC5C64DFC018F029FF8F3DF866176E8D7F8974A2F47D76FB741F814";
+    private const string SimNuggetDotPredicateIlSha256 = "84FF5FA7A19645B4488F8065E8A41F217D3E61B4350CB8FC1DFD3F7C16E3E2BA";
 
     internal static readonly MethodInfo ShipPrimitiveBatchUpdate = Require(
         typeof(BaseShipQuadEffect<ShipQuadPointStatic, ShipQuadPointDynamic>.ShipPrimitiveBatch), "Update");
@@ -86,7 +95,7 @@ internal static class NonSimUpdateAlloc
         }
         if (target == SimNuggetUpdate)
         {
-            return WrapSimNuggetUpdate(code, generator);
+            return WrapSimNuggetUpdate(code);
         }
 
         throw new InvalidOperationException("unexpected NonSimUpdateAlloc target: " + target);
@@ -150,7 +159,7 @@ internal static class NonSimUpdateAlloc
         state.Root = root;
         try
         {
-            FastParallel.For(0, batch._handles.Count, ShipBatchUpdateAction, state, copyStackData: false, batchSize: null, profilerName: "Update");
+            Update(batch._handles.Count, state);
         }
         finally
         {
@@ -159,6 +168,9 @@ internal static class NonSimUpdateAlloc
             ShipBatchStatePool.Add(state);
         }
     }
+
+    private static void Update(int count, ShipBatchUpdateState state) =>
+        FastParallel.For(0, count, ShipBatchUpdateAction, state, copyStackData: false, batchSize: null);
 
     /// <summary>
     /// Wraps <c>BatchedArcShieldRenderer.Update</c> after <c>tempList = null</c> in
@@ -196,59 +208,120 @@ internal static class NonSimUpdateAlloc
     }
 
     /// <summary>
-    /// Replaces <c>new HashSet&lt;Nugget&gt;()</c> with <c>TempHashSet&lt;Nugget&gt;.Alloc()</c> and wraps the dot-scan
-    /// tail in <c>try / finally { tempSet.Dispose(); }</c>, keeping the <c>!IsUsingDots</c> early return outside the
-    /// <c>try</c> block and routing both the <c>Count &lt;= 0</c> early return and the post-<c>OrderBy</c> exit through
-    /// <c>finally</c>.
+    /// Preserves the vanilla dynamic nugget interpolation loop and <c>!IsUsingDots</c> early return (<c>[0..32]</c>),
+    /// pins <c>DetFindAddableDotsIntersectingWith</c> and the dot visibility predicate, and routes the dot-scan tail
+    /// through <see cref="ScanAddableDots"/>.
     /// </summary>
-    private static List<CodeInstruction> WrapSimNuggetUpdate(List<CodeInstruction> code, ILGenerator generator)
+    private static List<CodeInstruction> WrapSimNuggetUpdate(List<CodeInstruction> code)
     {
-        // Pinned shape: [32] brfalse earlyRet, [33] newobj HashSet<Nugget>..ctor, [34] stloc.3, [35] ldarg.0 ...,
-        // [75] ble emptyRet, ..., [118] leave.s loopDone, [119..123] enumerator finally, [124] ret [L:earlyRet,emptyRet,loopDone].
+        // Pinned shape: [0..29] dynamic nugget UpdateDynamic loop, [30..32] if (!IsUsingDots) return;
+        // [32] brfalse earlyRet, [33] newobj HashSet<Nugget>..ctor, ..., [124] ret [L:earlyRet,emptyRet,loopDone].
         if (code[32].operand is not Label earlyRet
             || code[33].opcode != OpCodes.Newobj
-            || code[34].opcode != OpCodes.Stloc_3
-            || code[75].operand is not Label emptyRet
-            || code[118].operand is not Label loopDone)
+            || code[^1].opcode != OpCodes.Ret
+            || !code[^1].labels.Contains(earlyRet))
         {
             throw new InvalidOperationException("SimNuggetManager.Update: unexpected IL shape");
         }
-        CodeInstruction ret = code[^1];
-        if (ret.opcode != OpCodes.Ret
-            || !ret.labels.Contains(earlyRet)
-            || !ret.labels.Contains(emptyRet)
-            || !ret.labels.Contains(loopDone))
+
+        MethodInfo detFind = code
+            .Select(ci => ci.operand as MethodInfo)
+            .SingleOrDefault(m => m is { Name: "DetFindAddableDotsIntersectingWith" })
+            ?? throw new InvalidOperationException("SimNuggetManager.Update: missing DetFindAddableDotsIntersectingWith call");
+        MethodInfo predicate = code
+            .Where(ci => ci.opcode == OpCodes.Ldftn)
+            .Select(ci => ci.operand as MethodInfo)
+            .SingleOrDefault(m => m is { DeclaringType: { } dt } && dt.Name.Contains("DisplayClass", StringComparison.Ordinal))
+            ?? throw new InvalidOperationException("SimNuggetManager.Update: missing dot predicate ldftn");
+        _ = Patcher.RequireIl(
+            PatchProcessor.GetOriginalInstructions(detFind),
+            SimNuggetDetFindAddableDotsIlSha256,
+            "SimNuggetManager.DetFindAddableDotsIntersectingWith");
+        _ = Patcher.RequireIl(
+            PatchProcessor.GetOriginalInstructions(predicate),
+            SimNuggetDotPredicateIlSha256,
+            "SimNuggetManager.Update.DotPredicate");
+
+        List<CodeInstruction> result = code.GetRange(0, 33);
+        result.Add(new CodeInstruction(OpCodes.Ldarg_0).MoveLabelsFrom(code[33]));
+        result.Add(new CodeInstruction(OpCodes.Call, AccessTools.Method(typeof(NonSimUpdateAlloc), nameof(ScanAddableDots))));
+        result.Add(new CodeInstruction(OpCodes.Ret).WithLabels(earlyRet));
+        return result;
+    }
+
+    private sealed class NuggetUniqueIdComparer : IComparer<Nugget>
+    {
+        public static readonly NuggetUniqueIdComparer Instance = new();
+        public int Compare(Nugget? x, Nugget? y) => x!.UniqueID.CompareTo(y!.UniqueID);
+    }
+
+    /// <summary>
+    /// Zero-alloc replacement for the <c>SimNuggetManager.Update</c> dot-scan tail (after <c>IsUsingDots</c>):
+    /// always refreshes deterministic radar circles, bypasses the <c>GeoTree</c> scan when no unscanned nuggets exist,
+    /// inlines the hidden-sight filter to avoid per-circle closure allocations, and flushes discovered nuggets in exact
+    /// ascending <c>UniqueID</c> order.
+    /// </summary>
+    internal static void ScanAddableDots(SimNuggetManager mgr)
+    {
+        // Always refresh deterministic radar circles first so cache side effects match vanilla even when no unscanned nuggets exist.
+        IReadOnlyList<SightCircle> radarCircles = mgr.Sim.Ships.GetRadarCirclesForTeam(mgr.DotTeam, deterministic: true);
+        if (mgr._addableDotsTreeKeys.Count == 0 || radarCircles.Count == 0)
         {
-            throw new InvalidOperationException("SimNuggetManager.Update: unexpected ret labels");
+            return;
         }
 
-        MethodInfo alloc = AccessTools.Method(typeof(TempHashSet<Nugget>), nameof(TempHashSet<Nugget>.Alloc), Type.EmptyTypes)
-            ?? throw new MissingMethodException(typeof(TempHashSet<Nugget>).FullName, nameof(TempHashSet<Nugget>.Alloc));
-        MethodInfo dispose = AccessTools.Method(typeof(TempHashSet<Nugget>), nameof(IDisposable.Dispose))
-            ?? throw new MissingMethodException(typeof(TempHashSet<Nugget>).FullName, nameof(IDisposable.Dispose));
-        LocalBuilder tempSet = generator.DeclareLocal(typeof(TempHashSet<Nugget>));
+        int dotTeam = mgr.DotTeam;
+        GeoTree<Nugget, Vector2> tree = mgr._addableDotsTree;
+        using TempHashSet<Nugget> found = TempHashSet<Nugget>.Alloc();
+        using (TempList<Geo<Nugget, Vector2>> hits = TempList<Geo<Nugget, Vector2>>.Alloc())
+        {
+            bool? teamSeesHidden = null;
+            int circleCount = radarCircles.Count;
+            for (int i = 0; i < circleCount; i++)
+            {
+                SightCircle radarCircle = radarCircles[i];
+                hits.Clear();
+                tree.FindIntersectsWith(radarCircle.Circle, hits);
+                int? seesHidden = radarCircle.SeesHiddenIndex;
+                int hitCount = hits.Count;
+                for (int j = 0; j < hitCount; j++)
+                {
+                    Nugget nugget = hits[j].Object;
+                    int? isHiddenToSight = nugget.IsHiddenToSight;
+                    if (!isHiddenToSight.HasValue
+                        || isHiddenToSight.GetValueOrDefault() == seesHidden
+                        || (teamSeesHidden ??= mgr.Sim.Mode.TeamSeesHiddenObjects(dotTeam)))
+                    {
+                        found.Add(nugget);
+                    }
+                }
+            }
+        }
 
-        code[33] = new CodeInstruction(OpCodes.Call, alloc).MoveLabelsFrom(code[33]);
-        code.InsertRange(34,
-        [
-            new CodeInstruction(OpCodes.Dup),
-            new CodeInstruction(OpCodes.Stloc, tempSet),
-        ]);
-        // [36] is `stloc.3`; [37] is `ldarg.0` right after storing the pooled set.
-        code[37].blocks.Add(new ExceptionBlock(ExceptionBlockType.BeginExceptionBlock));
+        if (found.Count <= 0)
+        {
+            return;
+        }
 
-        ret.labels.Remove(emptyRet);
-        ret.labels.Remove(loopDone);
-        Label end = generator.DefineLabel();
-        ret.labels.Add(end);
+        using TempList<Nugget> sorted = TempList<Nugget>.Alloc();
+        foreach (Nugget n in found)
+        {
+            sorted.Add(n);
+        }
+        if (sorted.Count > 1)
+        {
+            sorted.Sort(NuggetUniqueIdComparer.Instance);
+        }
 
-        code.InsertRange(code.Count - 1,
-        [
-            new CodeInstruction(OpCodes.Leave, end).WithLabels(emptyRet, loopDone),
-            new CodeInstruction(OpCodes.Ldloc, tempSet).WithBlocks(new ExceptionBlock(ExceptionBlockType.BeginFinallyBlock)),
-            new CodeInstruction(OpCodes.Callvirt, dispose),
-            new CodeInstruction(OpCodes.Endfinally).WithBlocks(new ExceptionBlock(ExceptionBlockType.EndExceptionBlock)),
-        ]);
-        return code;
+        int sortedCount = sorted.Count;
+        for (int i = 0; i < sortedCount; i++)
+        {
+            Nugget item = sorted[i];
+            SimNuggetManager.INuggetDotInfo dotInfo = item;
+            dotInfo.IsScanned = true;
+            mgr._addableDotsTreeKeys.Remove(item, out int key);
+            tree.Remove(key);
+            mgr.AddToNuggetDotBatch(dotInfo, SimNuggetManager.GetDotsBatchCell(dotInfo.Location));
+        }
     }
 }

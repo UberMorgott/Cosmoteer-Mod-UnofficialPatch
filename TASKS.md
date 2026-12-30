@@ -1,8 +1,29 @@
 # Unofficial Patch mod: open tasks
 
-Current release: **0.3.1** (Cosmoteer `0.30.5`).
+Current release: **0.4.0** (Cosmoteer `0.30.5`).
 Every shipped optimization is ON by default (zero experimental/opt-in features
 remain). Diagnostic flags (`FP_STATS`, `FP_THREADS`, `TOI_VERIFY`) remain off.
+
+## Completed in v0.4.0
+
+- [x] Added default-ON, zero-visual-loss huge-sector and per-frame optimizations:
+  `ExplorationFastPath`, `LargeMapHudOptimizations`, `IdleShipTickSkip`,
+  `SimNuggetManager.Update` empty-tree bypass + zero-closure radar dot scan, and
+  zero-alloc `HarmonySharedState` foreign-owner scan cache in
+  `BlueprintToggleEvaluation.BeginValidatedUpdate()`.
+- [x] Full headless unit test suite passing (`549/549`).
+- [x] Verified headless simulation determinism and allocation savings on
+  `debris-sector` (headless Career 121×121 revealed sector, 160 asteroids, 60
+  wrecks, 4,200 nuggets, 28 ships): `70/70` sampled hashes identical over
+  `2,100` ticks; matched-load headless allocations `2,698 → 30.2 KiB/frame`
+  (`-98.9%` vs vanilla, `-82.4%` vs `0.3.1`), `8.92 → 0.59 MiB/tick` (`-93.3%`
+  vs vanilla, `-78.4%` vs `0.3.1`), GC pause `61.0 → 6.9 ms/s` (`-88.7%` vs
+  vanilla, `-72.6%` vs `0.3.1`).
+- [x] Verified local RTX 5070 Ti D3D11 visual parity & rendering (single-rep
+  with screenshots, `1280×720`) across `debris-sector` (`94.2 → 510.6 FPS`,
+  `70/70` hashes), `fleet-combat` (`21.1 → 43.2 FPS`, `40/40` hashes),
+  `fleet-move` (`26.6 → 71.6 FPS`, `30/30` hashes), and real 34.7 MB Career
+  save (`12/12` hashes, `0` errors/warnings).
 
 ## Completed in v0.3.1
 
@@ -20,15 +41,15 @@ remain). Diagnostic flags (`FP_STATS`, `FP_THREADS`, `TOI_VERIFY`) remain off.
 
 - [ ] Run clean matched A/B D3D11 benchmarks on the local RTX 5070 Ti
   (`bench.exe` on `scenarios\fleet-combat.json` x1 and x8, plus moving-fleet /
-  far-view, with frame-hash capture enabled) comparing vanilla vs `0.3.1`.
+  far-view, with frame-hash capture enabled) comparing vanilla vs `0.4.0`.
 - [ ] Refresh headline FPS numbers (currently preliminary pre-0.3.0
   measurements) in `README.md`, `mod.rules`, and all 8 `docs/workshop/*.txt`
   files.
 - [ ] Capture fresh same-tick screenshots (`docs/workshop_screens/*`) for
-  vanilla vs `0.3.1` at the same sim tick and camera (x1 and x8), labeled with
+  vanilla vs `0.4.0` at the same sim tick and camera (x1 and x8), labeled with
   tick, instant FPS, and 60 s run average.
 
 ## Multiplayer verification
 
-- [ ] Live MP lobby check with `0.3.1` on all sides (`ModifiesGameplay = true`:
+- [ ] Live MP lobby check with `0.4.0` on all sides (`ModifiesGameplay = true`:
   mixed lobbies are not supported).

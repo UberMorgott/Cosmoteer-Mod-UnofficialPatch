@@ -7,7 +7,7 @@ Unofficial Patch is an attempt to speed up Cosmoteer and cure its ailments. It
 is made mainly to raise performance in single player and multiplayer. Bugs
 found along the way are fixed too, hence "unofficial patch". Ships, parts,
 balance and visuals stay vanilla. Every optimization is enabled by default with
-zero visual loss. Current version: **0.3.1** (Cosmoteer `0.30.5`). Full
+zero visual loss. Current version: **0.4.0** (Cosmoteer `0.30.5`). Full
 technical list: [FIXES.md](FIXES.md).
 
 ## Install
@@ -22,15 +22,52 @@ version of the mod.
 ## Performance
 
 Whole mod vs vanilla, 40-ship battle, 60-second average (preliminary pre-0.3.0
-measurements, before the `0.3.0`–`0.3.1` optimizations listed below): normal
+measurements, before the `0.3.0`–`0.4.0` optimizations listed below): normal
 speed 18.4 → 28.9 FPS; at x8 speed 7.6 → 21.2 FPS, frame p99 276 → 133 ms.
 
 Standalone FPS numbers below are from preliminary pre-0.3.0 measurements in
-the same battle on the test system below and are approximate; `0.3.0`–`0.3.1`
-add the rendering, physics, thermal-glow and memory optimizations below on top.
-Headless verification on `0.3.1` confirmed bit-exact simulation determinism
-(`100` sampled hashes over `3000` combat ticks, `3000/3000` nebula ticks) and `-67%` to `-77%`
-allocation reduction in 40-ship headless benchmarks.
+the same battle on the test system below and are approximate; `0.3.0`–`0.4.0`
+add the rendering, physics, thermal-glow, large-sector and memory optimizations
+below on top. Headless verification on `0.3.1` confirmed bit-exact simulation
+determinism (`100` sampled hashes over `3000` combat ticks, `3000/3000` nebula
+ticks) and `-67%` to `-77%` allocation reduction in 40-ship headless
+benchmarks. Headless verification on `0.4.0` confirmed bit-exact simulation
+determinism (`70/70` sampled hashes identical over `2,100` ticks in headless
+`debris-sector`: Career 121×121 revealed sector, 160 asteroids, 60 wrecks,
+4,200 nuggets, 28 ships) and matched-load headless allocations
+`2,698 → 30.2 KiB/frame` (`-98.9%` vs vanilla, `-82.4%` vs `0.3.1`),
+`8.92 → 0.59 MiB/tick` (`-93.3%` vs vanilla, `-78.4%` vs `0.3.1`), and GC
+pause `61.0 → 6.9 ms/s` (`-88.7%` vs vanilla, `-72.6%` vs `0.3.1`). Local
+D3D11 visual & parity runs on RTX 5070 Ti (`1280×720`, `0.4.0` vs vanilla,
+single-rep with screenshots) confirmed intact rendering and bit-exact sim
+hashes across `debris-sector` (`94.2 → 510.6 FPS`, `2,842 → 32.2 KiB/fr`,
+`70/70` hashes), 40-ship `fleet-combat` (`21.1 → 43.2 FPS`, p99
+`121.6 → 72.6 ms`, `40/40` hashes), 40-ship `fleet-move` (`26.6 → 71.6 FPS`,
+p99 `68.8 → 26.5 ms`, `30/30` hashes), and a real 34.7 MB Career save
+(`261 → 58 KiB/fr`, `12/12` hashes).
+
+- **Large explored sectors, asteroid fields, wrecks & scattered loot (`0.4.0`,
+  default-ON, zero visual/gameplay loss):**
+  - **Zero-alloc Harmony patch-state cache (`BlueprintToggleEvaluation`):**
+    caches the per-frame `HarmonySharedState` foreign-owner scan in
+    `BeginValidatedUpdate()` until Harmony's patch table actually mutates,
+    skipping `Harmony.GetPatchInfo` deserialization and LINQ owner scans across
+    ~65 patched methods every frame (~150+ KiB/frame saved, cutting GC pauses).
+  - **Fully-explored sectors (`ExplorationFastPath`):** tracks the unexplored
+    cell count in `ExplorationManager` so revealed maps skip `O(W*H)` grid
+    scans in `O(1)` while preserving radar refresh, breadcrumbs, texture
+    transitions and outside-grid queries.
+  - **Minimap & HUD indicators (`LargeMapHudOptimizations`):** replaces `O(M²)`
+    minimap indicator removals with `O(M)` `TempHashSet` lookups, guards empty
+    seen-indicator pruning, caches `ObjectIndicator` distance strings by exact
+    float bits/format/locale, and skips mission association cache expiry scans
+    until the earliest expiry time.
+  - **Idle asteroids, wrecks & weapons (`IdleShipTickSkip`):** skips empty
+    tile/part status ticks on idle asteroids and wrecks and lazily registers
+    `BulletEmitter` `UpdateCallback(-1)` only while active offsets exist.
+  - **Scattered loot radar dots (`NonSimUpdateAlloc`):** `SimNuggetManager.Update`
+    bypasses empty trees and runs a zero-closure radar dot scan while retaining
+    deterministic radar refresh and `UniqueID` sort order.
 
 - **Blueprint toggles:** every frame, every ship re-checked the toggles of its
   parts, even when nothing had changed. Now this happens only after a change.
@@ -141,8 +178,9 @@ allocation reduction in 40-ship headless benchmarks.
 - Storage: Fanxiang S880 4 TB, M.2 NVMe PCIe 4.0 x4, rated up to 7300 MB/s
   read / 6800 MB/s write
 - OS: Windows 11 IoT Enterprise LTSC 2024 (24H2), build 26100.8037
-- Cosmoteer 0.30.5 (Steam build 26230688), Unofficial Patch 0.3.1
-  (benchmark numbers above are preliminary pre-0.3.0 measurements)
+- Cosmoteer 0.30.5 (Steam build 26230688), Unofficial Patch 0.4.0
+  (benchmark numbers above are preliminary pre-0.3.0 measurements; headless
+  allocation and determinism figures are from `0.3.1`–`0.4.0`)
 
 All measurements and development were done on this PC.
 
@@ -153,7 +191,7 @@ All measurements and development were done on this PC.
 ## Build and test
 
 Requires the .NET 10 SDK and a local Cosmoteer install (`GameBin` in
-`UnofficialPatch.csproj`).
+`UnofficialPatch.csproj`). Headless unit test suite: `549/549` passing.
 
 ```powershell
 dotnet build

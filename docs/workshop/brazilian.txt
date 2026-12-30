@@ -6,8 +6,9 @@ O Unofficial Patch acelera o Cosmoteer e corrige bugs no modo um jogador e no mu
 [b]Requer o [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3577650065]Yet Another Mod Loader[/url].[/b] No multijogador, todos precisam da mesma versão.
 
 [h2]Desempenho[/h2]
-Mod completo contra vanilla, batalha de 40 naves, média de 60 s (medições preliminares anteriores à 0.3.0; 0.3.0–0.3.1 adicionam as otimizações abaixo): velocidade normal 18,4 → 28,9 FPS; em x8 7,6 → 21,2 FPS, p99 de quadro 276 → 133 ms. Os números isolados abaixo são aproximações anteriores à 0.3.0.
+Mod completo contra vanilla, batalha de 40 naves, média de 60 s (medições preliminares anteriores à 0.3.0; 0.3.0–0.4.0 adicionam as otimizações abaixo): velocidade normal 18,4 → 28,9 FPS; em x8 7,6 → 21,2 FPS, p99 de quadro 276 → 133 ms. Os números isolados abaixo são aproximações anteriores à 0.3.0.
 [list]
+[*][b]Grandes setores, destroços, asteroides e saque (0.4.0):[/b] mapas revelados pulam varreduras O(W*H) em O(1); indicadores do minimapa em O(M) com cache de distâncias e expiração adiada; destroços/asteroides ociosos pulam ticks de status e callbacks de armas vazios; radar de saque e cache de estado de patches por quadro sem alocações.
 [*][b]Interruptores de projeto:[/b] verificados de novo a cada quadro mesmo sem mudança; agora só após uma alteração. Visão próxima 152 → 552 FPS, distante 31,6 → 44,3 FPS, distante em x8 21,2 → 23,9 FPS.
 [*][b]Velocidade alta em um jogador (x2-x8):[/b] quando o PC não dava conta, o jogo espremia até 8 passos por quadro e quase congelava. Agora executa só os passos que cabem: mais devagar que o escolhido, mas fluido. Multijogador intacto. Em x8: 7,7 → 17,6 FPS, p99 de quadro 363 → 148 ms.
 [*][b]Desenho de naves, tripulação e indicadores:[/b] ao mudar um sprite, toda a camada ia de novo para a GPU (~7 ms/quadro com 40 naves; visão distante 44,8 → 65,0 FPS, x8 23,3 → 26,7 FPS). Agora só os trechos alterados são enviados para peças, tripulação estática e indicadores.
@@ -44,7 +45,7 @@ Mod completo contra vanilla, batalha de 40 naves, média de 60 s (medições pre
 [*]GPU: NVIDIA GeForce RTX 5070 Ti, 16 GB VRAM, driver 617.14
 [*]Armazenamento: Fanxiang S880 4 TB, M.2 NVMe PCIe 4.0 x4 (7300 MB/s leitura / 6800 MB/s gravação)
 [*]SO: Windows 11 IoT Enterprise LTSC 2024 (24H2), build 26100.8037
-[*]Cosmoteer 0.30.5 (Steam 26230688), Unofficial Patch 0.3.1 (medições preliminares anteriores à 0.3.0)
+[*]Cosmoteer 0.30.5 (Steam 26230688), Unofficial Patch 0.4.0 (medições preliminares anteriores à 0.3.0)
 [/list]
 Todas as medições e todo o desenvolvimento foram feitos neste PC.
 

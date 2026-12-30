@@ -6,8 +6,9 @@ Unofficial Patch speeds up Cosmoteer and fixes bugs in single player and multipl
 [b]Requires [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3577650065]Yet Another Mod Loader[/url].[/b] In multiplayer everyone needs the same version.
 
 [h2]Performance[/h2]
-Whole mod vs vanilla, 40-ship battle, 60 s average (preliminary pre-0.3.0 measurements; 0.3.0–0.3.1 add the optimizations below): 1x 18.4 → 28.9 FPS; x8 7.6 → 21.2 FPS, frame p99 276 → 133 ms. Standalone FPS numbers below are preliminary pre-0.3.0 approximations.
+Whole mod vs vanilla, 40-ship battle, 60 s average (preliminary pre-0.3.0 measurements; 0.3.0–0.4.0 add the optimizations below): 1x 18.4 → 28.9 FPS; x8 7.6 → 21.2 FPS, frame p99 276 → 133 ms. Standalone FPS numbers below are preliminary pre-0.3.0 approximations.
 [list]
+[*][b]Huge explored sectors, wrecks, asteroids & loot (0.4.0):[/b] fully-explored maps skip O(W*H) fog-of-war grid scans in O(1); minimap indicator updates drop from O(M²) to O(M) with cached distance labels and deferred mission-cache expiry; idle asteroids/wrecks skip empty status ticks and idle gun callbacks; scattered-loot radar scans run with zero closures; zero-alloc per-frame patch-state cache.
 [*][b]Blueprint toggles:[/b] re-checked only after a change instead of every frame. Close 152 → 552 FPS, far 31.6 → 44.3 FPS, far x8 21.2 → 23.9 FPS.
 [*][b]Fast speed in single player (x2-x8):[/b] runs only the steps that fit each frame instead of cramming up to 8 and freezing. Multiplayer unaffected. At x8: 7.7 → 17.6 FPS, p99 363 → 148 ms.
 [*][b]Ship, crew and indicator drawing:[/b] only changed ranges upload to the GPU for parts, static crew and indicators (~7 ms/frame saved at 40 ships; far 44.8 → 65.0 FPS, x8 23.3 → 26.7 FPS), and tail removals shrink lists directly.
@@ -44,7 +45,7 @@ Whole mod vs vanilla, 40-ship battle, 60 s average (preliminary pre-0.3.0 measur
 [*]GPU: NVIDIA GeForce RTX 5070 Ti, 16 GB VRAM, driver 617.14
 [*]Storage: Fanxiang S880 4 TB, M.2 NVMe PCIe 4.0 x4, rated up to 7300 MB/s read / 6800 MB/s write
 [*]OS: Windows 11 IoT Enterprise LTSC 2024 (24H2), build 26100.8037
-[*]Cosmoteer 0.30.5 (Steam build 26230688), Unofficial Patch 0.3.1 (preliminary pre-0.3.0 benchmarks)
+[*]Cosmoteer 0.30.5 (Steam build 26230688), Unofficial Patch 0.4.0 (preliminary pre-0.3.0 benchmarks)
 [/list]
 All measurements and development were done on this PC.
 

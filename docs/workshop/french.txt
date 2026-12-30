@@ -6,8 +6,9 @@ Unofficial Patch accélère Cosmoteer et corrige des bugs en solo et en multijou
 [b]Nécessite [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3577650065]Yet Another Mod Loader[/url].[/b] En multijoueur, tout le monde doit avoir la même version.
 
 [h2]Performances[/h2]
-Mod complet contre vanilla, bataille de 40 vaisseaux, moyenne sur 60 s (mesures préliminaires d'avant 0.3.0 ; 0.3.0–0.3.1 ajoutent les optimisations ci-dessous) : vitesse normale 18,4 → 28,9 FPS ; en x8 7,6 → 21,2 FPS, p99 d'image 276 → 133 ms. Les FPS isolés ci-dessous sont des approximations d'avant 0.3.0.
+Mod complet contre vanilla, bataille de 40 vaisseaux, moyenne sur 60 s (mesures préliminaires d'avant 0.3.0 ; 0.3.0–0.4.0 ajoutent les optimisations ci-dessous) : vitesse normale 18,4 → 28,9 FPS ; en x8 7,6 → 21,2 FPS, p99 d'image 276 → 133 ms. Les FPS isolés ci-dessous sont des approximations d'avant 0.3.0.
 [list]
+[*][b]Grands secteurs, épaves, astéroïdes et butin (0.4.0) :[/b] cartes révélées en O(1) ; indicateurs minicarte en O(M) et distances en cache ; épaves/astéroïdes inactifs sautent les ticks d'état et callbacks d'armes vides ; scan radar du butin et cache d'état des patchs par image sans allocations.
 [*][b]Interrupteurs de plan :[/b] revérifiés à chaque image même sans changement, désormais uniquement après modification. Vue proche 152 → 552 FPS, éloignée 31,6 → 44,3 FPS, éloignée x8 21,2 → 23,9 FPS.
 [*][b]Vitesse rapide en solo (x2-x8) :[/b] quand le PC ne suivait pas, le jeu entassait jusqu'à 8 pas par image et se figeait presque. Chaque image n'exécute désormais que ce qui tient : plus lent que choisi, mais fluide. Multijoueur intact. En x8 : 7,7 → 17,6 FPS, p99 d'image 363 → 148 ms.
 [*][b]Affichage des vaisseaux, équipages et indicateurs :[/b] un sprite modifié renvoyait toute la couche au GPU (~7 ms/image avec 40 vaisseaux ; vue éloignée 44,8 → 65,0 FPS, x8 23,3 → 26,7 FPS). Seules les plages modifiées sont désormais envoyées pour les pièces, équipages statiques et indicateurs.
@@ -44,7 +45,7 @@ Mod complet contre vanilla, bataille de 40 vaisseaux, moyenne sur 60 s (mesures 
 [*]GPU : NVIDIA GeForce RTX 5070 Ti, 16 Go VRAM, pilote 617.14
 [*]Stockage : Fanxiang S880 4 To, M.2 NVMe PCIe 4.0 x4 (7300 Mo/s lecture / 6800 Mo/s écriture)
 [*]OS : Windows 11 IoT Enterprise LTSC 2024 (24H2), build 26100.8037
-[*]Cosmoteer 0.30.5 (build Steam 26230688), Unofficial Patch 0.3.1 (mesures préliminaires d'avant 0.3.0)
+[*]Cosmoteer 0.30.5 (build Steam 26230688), Unofficial Patch 0.4.0 (mesures préliminaires d'avant 0.3.0)
 [/list]
 Toutes les mesures et tout le développement ont été faits sur ce PC.
 

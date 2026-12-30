@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
+using System.Threading;
 using Cosmoteer.Data;
 using Cosmoteer.Game;
 using Cosmoteer.Ships.Blueprints;
@@ -22,6 +23,25 @@ namespace UnofficialPatch;
 /// </summary>
 internal static class BlueprintToggleEvaluation
 {
+    private const int ReadyLeaf = 1 << 0;
+    private const int ReadySkip = 1 << 1;
+    private const int ReadySmoothed = 1 << 2;
+    private const int ReadyThermal = 1 << 3;
+    private const int ReadyAtlas = 1 << 4;
+    private const int ReadyD3d = 1 << 5;
+    private const int ReadyCrew = 1 << 6;
+    private const int ReadyQuadColor = 1 << 7;
+    private const int ReadyRoof = 1 << 8;
+    private const int ReadyStay = 1 << 9;
+    private const int ReadyExploration = 1 << 10;
+
+    private static readonly Version ExpectedHarmonyVersion = new(2, 4, 2, 0);
+    private const int ExpectedHarmonyStateVersion = 102;
+    private const string ConcurrentChangeReason = "Harmony state changed during foreign-owner scan";
+
+    private static readonly object? HarmonyLocker;
+    private static readonly Dictionary<MethodBase, byte[]>? HarmonyState;
+
     [ThreadStatic] private static bool _validatedUpdate;
     private static MethodBase[]? _dependencies;
     private static bool _nativeValidated;
@@ -29,46 +49,280 @@ internal static class BlueprintToggleEvaluation
     private static bool _loggedActive;
     private static bool _loggedRejected;
 
+    // Cache fields: read/written under HarmonyLocker (state checked under HarmonyLocker -> HarmonyState).
+    private static long _cacheGeneration = 1;
+    private static bool _hasCache;
+    private static long _cachedGen;
+    private static int _cachedReadyMask;
+    private static KeyValuePair<MethodBase, byte[]>[] _snapshot = [];
+    private static bool _cachedLeaf;
+    private static bool _cachedSkip;
+    private static bool _cachedSmoothed;
+    private static readonly string?[] CachedReasons = new string?[8];
+    private static long _scanCount;
+
+    private static Func<IEnumerable<MethodBase>>? _getPatchedMethodsOverride;
+
+    static BlueprintToggleEvaluation()
+    {
+        (HarmonyLocker, HarmonyState) = ResolveHarmonyState();
+    }
+
     internal static bool IsValidatedUpdate => _validatedUpdate;
+    internal static bool CacheSupported => HarmonyLocker != null && HarmonyState != null;
+    internal static long ScanCount => Volatile.Read(ref _scanCount);
+    internal static bool HasValidCache =>
+        Volatile.Read(ref _hasCache) && Volatile.Read(ref _cacheGeneration) == Volatile.Read(ref _cachedGen);
+
+    internal static void OverrideGetPatchedMethods(Func<IEnumerable<MethodBase>>? provider) =>
+        _getPatchedMethodsOverride = provider;
+
+    /// <summary>Closes the current validated interval and invalidates the cached Harmony foreign-owner scan.</summary>
+    internal static void Reset()
+    {
+        EndValidatedUpdate();
+        Interlocked.Increment(ref _cacheGeneration);
+    }
+
+    private static (object? Locker, Dictionary<MethodBase, byte[]>? State) ResolveHarmonyState()
+    {
+        Assembly harmonyAssembly = typeof(Harmony).Assembly;
+        if (harmonyAssembly.GetName().Version != ExpectedHarmonyVersion) return (null, null);
+        Type? sharedStateType = harmonyAssembly.GetType("HarmonyLib.HarmonySharedState");
+        if (sharedStateType == null) return (null, null);
+        // Reading actualVersion ensures HarmonySharedState's static ctor has initialized `state`.
+        if (AccessTools.Field(sharedStateType, "actualVersion")?.GetValue(null) is not int actualVersion
+            || actualVersion != ExpectedHarmonyStateVersion)
+            return (null, null);
+        object? locker = AccessTools.Field(typeof(PatchProcessor), "locker")?.GetValue(null);
+        Dictionary<MethodBase, byte[]>? state =
+            AccessTools.Field(sharedStateType, "state")?.GetValue(null) as Dictionary<MethodBase, byte[]>;
+        if (locker == null || state == null) return (null, null);
+        return (locker, state);
+    }
+
+    private struct ScanResult
+    {
+        public bool Leaf;
+        public bool Skip;
+        public bool Smoothed;
+        public string? LeafForeign;
+        public string? SkipForeign;
+        public string? SmoothedForeign;
+        public string? ThermalReason;
+        public string? AtlasReason;
+        public string? D3dReason;
+        public string? CrewReason;
+        public string? QuadColorReason;
+        public string? RoofReason;
+        public string? StayReason;
+        public string? ExplorationReason;
+        public Exception? Error;
+    }
 
     /// <summary>
     /// Opens the interval for this specialization and for <see cref="BlueprintToggleUpdates"/>, each only while no foreign
     /// Harmony owner patches one of its read dependencies. One pass over the patched methods serves both, and also opens
     /// <see cref="SmoothedActiveSet"/>'s frame and refreshes <see cref="ThermalValueCoalesce"/>'s, <see cref="AtlasRangeUpload"/>'s, <see cref="D3D11StateCache"/>'s,
-    /// <see cref="CrewQuadRangeUpload"/>'s, <see cref="ManagedQuadColorFastPath"/>'s, <see cref="RoofSetupSkip"/>'s and
-    /// <see cref="ColorUpdateStayRegistered"/>'s foreign-owner state.
+    /// <see cref="CrewQuadRangeUpload"/>'s, <see cref="ManagedQuadColorFastPath"/>'s, <see cref="RoofSetupSkip"/>'s,
+    /// <see cref="ColorUpdateStayRegistered"/>'s and <see cref="ExplorationFastPath"/>'s foreign-owner state.
     /// </summary>
     public static void BeginValidatedUpdate()
     {
         _validatedUpdate = false;
         BlueprintToggleUpdates.EndFrame();
         SmoothedActiveSet.EndFrame();
+
         bool leaf = !_nativeRejected;
-        bool skip = BlueprintToggleUpdates.Ready;
-        bool smoothed = SmoothedActiveSet.Ready;
-        bool thermalCoalesce = ThermalValueCoalesce.Ready;
-        bool atlas = AtlasRangeUpload.Ready;
-        bool d3dCache = D3D11StateCache.Ready;
-        bool crewUpload = CrewQuadRangeUpload.Ready;
-        bool quadColor = ManagedQuadColorFastPath.Ready;
-        bool roofSkip = RoofSetupSkip.Ready;
-        bool stayRegistered = ColorUpdateStayRegistered.Ready;
-        if (!leaf && !skip && !smoothed && !thermalCoalesce && !atlas && !d3dCache && !crewUpload && !quadColor && !roofSkip && !stayRegistered) return;
+        if (leaf && !_nativeValidated)
+        {
+            try
+            {
+                ValidateNativeDependencies();
+            }
+            catch (Exception ex)
+            {
+                _nativeRejected = true;
+                Reject(ex.Message);
+                leaf = false;
+            }
+        }
+
+        int readyMask = (leaf ? ReadyLeaf : 0)
+            | (BlueprintToggleUpdates.Ready ? ReadySkip : 0)
+            | (SmoothedActiveSet.Ready ? ReadySmoothed : 0)
+            | (ThermalValueCoalesce.Ready ? ReadyThermal : 0)
+            | (AtlasRangeUpload.Ready ? ReadyAtlas : 0)
+            | (D3D11StateCache.Ready ? ReadyD3d : 0)
+            | (CrewQuadRangeUpload.Ready ? ReadyCrew : 0)
+            | (ManagedQuadColorFastPath.Ready ? ReadyQuadColor : 0)
+            | (RoofSetupSkip.Ready ? ReadyRoof : 0)
+            | (ColorUpdateStayRegistered.Ready ? ReadyStay : 0)
+            | (ExplorationFastPath.Ready ? ReadyExploration : 0);
+        if (readyMask == 0) return;
+
+        object? locker = HarmonyLocker;
+        Dictionary<MethodBase, byte[]>? state = HarmonyState;
+        if (locker != null && state != null)
+        {
+            BeginValidatedUpdateCached(readyMask, locker, state);
+            return;
+        }
+
+        ScanResult result = RunFullScan(readyMask);
+        ApplyFullScanOutcome(readyMask, in result);
+    }
+
+    private static void BeginValidatedUpdateCached(int readyMask, object locker, Dictionary<MethodBase, byte[]> state)
+    {
+        bool cacheHit = false;
+        bool hitLeaf = false;
+        bool hitSkip = false;
+        bool hitSmoothed = false;
+        string? hitThermal = null;
+        string? hitAtlas = null;
+        string? hitD3d = null;
+        string? hitCrew = null;
+        string? hitQuadColor = null;
+        string? hitRoof = null;
+        string? hitStay = null;
+        string? hitExploration = null;
+        ScanResult scan = default;
+        bool mismatch = false;
+
+        lock (locker)
+        {
+            long gen = Volatile.Read(ref _cacheGeneration);
+            KeyValuePair<MethodBase, byte[]>[]? pending = null;
+            lock (state)
+            {
+                if (_hasCache && gen == _cachedGen && readyMask == _cachedReadyMask && MatchesSnapshot(state, _snapshot))
+                {
+                    cacheHit = true;
+                    hitLeaf = _cachedLeaf;
+                    hitSkip = _cachedSkip;
+                    hitSmoothed = _cachedSmoothed;
+                    hitThermal = CachedReasons[0];
+                    hitAtlas = CachedReasons[1];
+                    hitD3d = CachedReasons[2];
+                    hitCrew = CachedReasons[3];
+                    hitQuadColor = CachedReasons[4];
+                    hitRoof = CachedReasons[5];
+                    hitStay = CachedReasons[6];
+                    hitExploration = CachedReasons[7];
+                }
+                else
+                {
+                    pending = CaptureSnapshot(state);
+                }
+            }
+
+            if (!cacheHit)
+            {
+                // Release `state` before calling Harmony APIs while keeping `locker` held (Monitor is re-entrant),
+                // strictly preserving Harmony's PatchProcessor.locker -> HarmonySharedState.state lock order.
+                scan = RunFullScan(readyMask);
+                if (scan.Error != null)
+                {
+                    Volatile.Write(ref _hasCache, false);
+                    _snapshot = [];
+                }
+                else
+                {
+                    lock (state)
+                    {
+                        if (Volatile.Read(ref _cacheGeneration) == gen && MatchesSnapshot(state, pending!))
+                        {
+                            _snapshot = pending!;
+                            Volatile.Write(ref _cachedGen, gen);
+                            _cachedReadyMask = readyMask;
+                            _cachedLeaf = scan.Leaf;
+                            _cachedSkip = scan.Skip;
+                            _cachedSmoothed = scan.Smoothed;
+                            CachedReasons[0] = scan.ThermalReason;
+                            CachedReasons[1] = scan.AtlasReason;
+                            CachedReasons[2] = scan.D3dReason;
+                            CachedReasons[3] = scan.CrewReason;
+                            CachedReasons[4] = scan.QuadColorReason;
+                            CachedReasons[5] = scan.RoofReason;
+                            CachedReasons[6] = scan.StayReason;
+                            CachedReasons[7] = scan.ExplorationReason;
+                            Volatile.Write(ref _hasCache, true);
+                        }
+                        else
+                        {
+                            Volatile.Write(ref _hasCache, false);
+                            _snapshot = [];
+                            mismatch = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        if (cacheHit)
+        {
+            ApplyResults(readyMask, hitLeaf, hitSkip, hitSmoothed,
+                hitThermal, hitAtlas, hitD3d, hitCrew, hitQuadColor, hitRoof, hitStay, hitExploration);
+            return;
+        }
+
+        if (mismatch)
+        {
+            ApplyResults(readyMask, leaf: false, skip: false, smoothed: false,
+                ConcurrentChangeReason, ConcurrentChangeReason, ConcurrentChangeReason, ConcurrentChangeReason,
+                ConcurrentChangeReason, ConcurrentChangeReason, ConcurrentChangeReason, ConcurrentChangeReason);
+            return;
+        }
+
+        ApplyFullScanOutcome(readyMask, in scan);
+    }
+
+    private static bool MatchesSnapshot(Dictionary<MethodBase, byte[]> state, KeyValuePair<MethodBase, byte[]>[] snapshot)
+    {
+        if (state.Count != snapshot.Length) return false;
+        int i = 0;
+        foreach (KeyValuePair<MethodBase, byte[]> kv in state)
+        {
+            KeyValuePair<MethodBase, byte[]> expected = snapshot[i++];
+            if (!ReferenceEquals(kv.Key, expected.Key) || !ReferenceEquals(kv.Value, expected.Value)) return false;
+        }
+        return true;
+    }
+
+    private static KeyValuePair<MethodBase, byte[]>[] CaptureSnapshot(Dictionary<MethodBase, byte[]> state)
+    {
+        if (state.Count == 0) return [];
+        var snapshot = new KeyValuePair<MethodBase, byte[]>[state.Count];
+        int i = 0;
+        foreach (KeyValuePair<MethodBase, byte[]> kv in state)
+            snapshot[i++] = kv;
+        return snapshot;
+    }
+
+    private static ScanResult RunFullScan(int readyMask)
+    {
+        Interlocked.Increment(ref _scanCount);
+        bool leaf = (readyMask & ReadyLeaf) != 0;
+        bool skip = (readyMask & ReadySkip) != 0;
+        bool smoothed = (readyMask & ReadySmoothed) != 0;
+        bool thermalCoalesce = (readyMask & ReadyThermal) != 0;
+        bool atlas = (readyMask & ReadyAtlas) != 0;
+        bool d3dCache = (readyMask & ReadyD3d) != 0;
+        bool crewUpload = (readyMask & ReadyCrew) != 0;
+        bool quadColor = (readyMask & ReadyQuadColor) != 0;
+        bool roofSkip = (readyMask & ReadyRoof) != 0;
+        bool stayRegistered = (readyMask & ReadyStay) != 0;
+        bool exploration = (readyMask & ReadyExploration) != 0;
+
+        ScanResult result = default;
         try
         {
-            if (leaf && !_nativeValidated) ValidateNativeDependencies();
-        }
-        catch (Exception ex)
-        {
-            _nativeRejected = true;
-            Reject(ex.Message);
-            leaf = false;
-            if (!skip && !smoothed && !thermalCoalesce && !atlas && !d3dCache && !crewUpload && !quadColor && !roofSkip && !stayRegistered) return;
-        }
-        try
-        {
+            IEnumerable<MethodBase> patchedMethods = _getPatchedMethodsOverride != null
+                ? _getPatchedMethodsOverride()
+                : Harmony.GetAllPatchedMethods();
             // Enumerate patched methods once, rather than allocating a patch-info snapshot for every unpatched getter.
-            foreach (MethodBase patched in Harmony.GetAllPatchedMethods())
+            foreach (MethodBase patched in patchedMethods)
             {
                 bool leafDependency = leaf && IsReadDependency(patched);
                 bool skipDependency = skip && BlueprintToggleUpdates.IsDependency(patched);
@@ -80,7 +334,11 @@ internal static class BlueprintToggleEvaluation
                 bool quadColorDependency = quadColor && ManagedQuadColorFastPath.IsDependency(patched);
                 bool roofSkipDependency = roofSkip && RoofSetupSkip.IsDependency(patched);
                 bool stayRegisteredDependency = stayRegistered && ColorUpdateStayRegistered.IsDependency(patched);
-                if (!leafDependency && !skipDependency && !smoothedDependency && !thermalCoalesceDependency && !atlasDependency && !d3dCacheDependency && !crewUploadDependency && !quadColorDependency && !roofSkipDependency && !stayRegisteredDependency) continue;
+                bool explorationDependency = exploration && ExplorationFastPath.IsDependency(patched);
+                if (!leafDependency && !skipDependency && !smoothedDependency && !thermalCoalesceDependency
+                    && !atlasDependency && !d3dCacheDependency && !crewUploadDependency && !quadColorDependency
+                    && !roofSkipDependency && !stayRegisteredDependency && !explorationDependency)
+                    continue;
                 Patches? patches = Harmony.GetPatchInfo(patched);
                 if (patches == null) throw new InvalidOperationException("Patch information disappeared for " + patched);
                 foreach (string owner in patches.Owners)
@@ -89,86 +347,133 @@ internal static class BlueprintToggleEvaluation
                     string reason = "foreign Harmony owner " + owner + " on " + patched.DeclaringType?.FullName + "." + patched.Name;
                     if (leafDependency)
                     {
-                        if (!_loggedRejected) Reject(reason);
+                        result.LeafForeign = reason;
                         leaf = false;
                     }
                     if (skipDependency)
                     {
-                        BlueprintToggleUpdates.LogForeign(reason);
+                        result.SkipForeign = reason;
                         skip = false;
                     }
                     if (smoothedDependency)
                     {
-                        SmoothedActiveSet.LogForeign(reason);
+                        result.SmoothedForeign = reason;
                         smoothed = false;
                     }
                     if (thermalCoalesceDependency)
                     {
-                        ThermalValueCoalesce.SetForeign(reason);
+                        result.ThermalReason = reason;
                         thermalCoalesce = false;
                     }
                     if (atlasDependency)
                     {
-                        AtlasRangeUpload.SetForeign(reason);
+                        result.AtlasReason = reason;
                         atlas = false;
                     }
                     if (d3dCacheDependency)
                     {
-                        D3D11StateCache.SetForeign(reason);
+                        result.D3dReason = reason;
                         d3dCache = false;
                     }
                     if (crewUploadDependency)
                     {
-                        CrewQuadRangeUpload.SetForeign(reason);
+                        result.CrewReason = reason;
                         crewUpload = false;
                     }
                     if (quadColorDependency)
                     {
-                        ManagedQuadColorFastPath.SetForeign(reason);
+                        result.QuadColorReason = reason;
                         quadColor = false;
                     }
                     if (roofSkipDependency)
                     {
-                        RoofSetupSkip.SetForeign(reason);
+                        result.RoofReason = reason;
                         roofSkip = false;
                     }
                     if (stayRegisteredDependency)
                     {
-                        ColorUpdateStayRegistered.SetForeign(reason);
+                        result.StayReason = reason;
                         stayRegistered = false;
+                    }
+                    if (explorationDependency)
+                    {
+                        result.ExplorationReason = reason;
+                        exploration = false;
                     }
                     break;
                 }
-                if (!leaf && !skip && !smoothed && !thermalCoalesce && !atlas && !d3dCache && !crewUpload && !quadColor && !roofSkip && !stayRegistered) return;
+                if (!leaf && !skip && !smoothed && !thermalCoalesce && !atlas && !d3dCache && !crewUpload
+                    && !quadColor && !roofSkip && !stayRegistered && !exploration)
+                    break;
             }
-            _validatedUpdate = leaf;
-            BlueprintToggleUpdates.BeginFrame(skip);
-            SmoothedActiveSet.BeginFrame(smoothed);
-            if (thermalCoalesce) ThermalValueCoalesce.SetForeign(null);
-            if (atlas) AtlasRangeUpload.SetForeign(null);
-            if (d3dCache) D3D11StateCache.SetForeign(null);
-            if (crewUpload) CrewQuadRangeUpload.SetForeign(null);
-            if (quadColor) ManagedQuadColorFastPath.SetForeign(null);
-            if (roofSkip) RoofSetupSkip.SetForeign(null);
-            if (stayRegistered) ColorUpdateStayRegistered.SetForeign(null);
         }
         catch (Exception ex)
         {
-            if (leaf)
+            result.Error = ex;
+        }
+        result.Leaf = leaf;
+        result.Skip = skip;
+        result.Smoothed = smoothed;
+        return result;
+    }
+
+    private static void ApplyFullScanOutcome(int readyMask, in ScanResult scan)
+    {
+        if (scan.LeafForeign != null && !_loggedRejected) Reject(scan.LeafForeign);
+        if (scan.SkipForeign != null) BlueprintToggleUpdates.LogForeign(scan.SkipForeign);
+        if (scan.SmoothedForeign != null) SmoothedActiveSet.LogForeign(scan.SmoothedForeign);
+
+        if (scan.Error != null)
+        {
+            string msg = scan.Error.Message;
+            if (scan.Leaf)
             {
                 _nativeRejected = true;
-                Reject(ex.Message);
+                Reject(msg);
             }
-            if (skip) BlueprintToggleUpdates.Reject(ex.Message);
-            if (smoothed) SmoothedActiveSet.Reject(ex.Message);
-            if (thermalCoalesce) ThermalValueCoalesce.SetForeign(ex.Message);
-            if (atlas) AtlasRangeUpload.SetForeign(ex.Message);
-            if (d3dCache) D3D11StateCache.SetForeign(ex.Message);
-            if (crewUpload) CrewQuadRangeUpload.SetForeign(ex.Message);
-            if (quadColor) ManagedQuadColorFastPath.SetForeign(ex.Message);
-            if (roofSkip) RoofSetupSkip.SetForeign(ex.Message);
-            if (stayRegistered) ColorUpdateStayRegistered.SetForeign(ex.Message);
+            if (scan.Skip) BlueprintToggleUpdates.Reject(msg);
+            if (scan.Smoothed) SmoothedActiveSet.Reject(msg);
+            if ((readyMask & ReadyThermal) != 0) ThermalValueCoalesce.SetForeign(scan.ThermalReason ?? msg);
+            if ((readyMask & ReadyAtlas) != 0) AtlasRangeUpload.SetForeign(scan.AtlasReason ?? msg);
+            if ((readyMask & ReadyD3d) != 0) D3D11StateCache.SetForeign(scan.D3dReason ?? msg);
+            if ((readyMask & ReadyCrew) != 0) CrewQuadRangeUpload.SetForeign(scan.CrewReason ?? msg);
+            if ((readyMask & ReadyQuadColor) != 0) ManagedQuadColorFastPath.SetForeign(scan.QuadColorReason ?? msg);
+            if ((readyMask & ReadyRoof) != 0) RoofSetupSkip.SetForeign(scan.RoofReason ?? msg);
+            if ((readyMask & ReadyStay) != 0) ColorUpdateStayRegistered.SetForeign(scan.StayReason ?? msg);
+            if ((readyMask & ReadyExploration) != 0) ExplorationFastPath.SetForeign(scan.ExplorationReason ?? msg);
+            return;
         }
+
+        ApplyResults(readyMask, scan.Leaf, scan.Skip, scan.Smoothed,
+            scan.ThermalReason, scan.AtlasReason, scan.D3dReason, scan.CrewReason,
+            scan.QuadColorReason, scan.RoofReason, scan.StayReason, scan.ExplorationReason);
+    }
+
+    private static void ApplyResults(
+        int readyMask,
+        bool leaf,
+        bool skip,
+        bool smoothed,
+        string? thermal,
+        string? atlas,
+        string? d3d,
+        string? crew,
+        string? quadColor,
+        string? roof,
+        string? stay,
+        string? exploration)
+    {
+        _validatedUpdate = leaf;
+        BlueprintToggleUpdates.BeginFrame(skip);
+        SmoothedActiveSet.BeginFrame(smoothed);
+        if ((readyMask & ReadyThermal) != 0) ThermalValueCoalesce.SetForeign(thermal);
+        if ((readyMask & ReadyAtlas) != 0) AtlasRangeUpload.SetForeign(atlas);
+        if ((readyMask & ReadyD3d) != 0) D3D11StateCache.SetForeign(d3d);
+        if ((readyMask & ReadyCrew) != 0) CrewQuadRangeUpload.SetForeign(crew);
+        if ((readyMask & ReadyQuadColor) != 0) ManagedQuadColorFastPath.SetForeign(quadColor);
+        if ((readyMask & ReadyRoof) != 0) RoofSetupSkip.SetForeign(roof);
+        if ((readyMask & ReadyStay) != 0) ColorUpdateStayRegistered.SetForeign(stay);
+        if ((readyMask & ReadyExploration) != 0) ExplorationFastPath.SetForeign(exploration);
     }
 
     public static void EndValidatedUpdate()

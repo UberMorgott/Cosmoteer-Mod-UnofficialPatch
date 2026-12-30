@@ -6,7 +6,6 @@ using System.Reflection;
 using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
 using System.Threading;
-using System.Threading.Tasks;
 using Cosmoteer.Game;
 using Cosmoteer.Modes;
 using Cosmoteer.Resources;
@@ -14,6 +13,7 @@ using Cosmoteer.Ships;
 using Cosmoteer.Simulation;
 using Cosmoteer.Simulation.MediaEffects;
 using Halfling.Geometry;
+using Halfling.Geometry.Containers;
 using Halfling.Geometry.Containers2D;
 using Halfling.Performance;
 using Halfling.Pooling;
@@ -74,21 +74,19 @@ public sealed class NonSimUpdateAllocTests
             && ci.operand is MethodInfo { Name: nameof(IDisposable.Dispose) } m
             && m.DeclaringType == typeof(TempList<ArcShieldEffect>));
 
-        // 3. SimNuggetManager.Update: new HashSet<Nugget>() replaced by TempHashSet<Nugget>.Alloc() + try/finally Dispose.
+        // 3. SimNuggetManager.Update: preserves [0..32] dynamic loop + !IsUsingDots early return and delegates dot scan.
         List<CodeInstruction> nuggetOrig = PatchProcessor.GetOriginalInstructions(NonSimUpdateAlloc.SimNuggetUpdate);
         List<CodeInstruction> nuggetCode = NonSimUpdateAlloc.Transpiler(
             PatchProcessor.GetOriginalInstructions(NonSimUpdateAlloc.SimNuggetUpdate),
             NonSimUpdateAlloc.SimNuggetUpdate,
             new DynamicMethod("x", null, null).GetILGenerator()).ToList();
-        Assert.Equal(nuggetOrig.Count + 6, nuggetCode.Count);
-        Assert.DoesNotContain(nuggetCode, ci => ci.opcode == OpCodes.Newobj
-            && ci.operand is ConstructorInfo { DeclaringType: { } dt } && dt == typeof(HashSet<Nugget>));
-        Assert.Contains(nuggetCode, ci => ci.opcode == OpCodes.Call
-            && ci.operand is MethodInfo { Name: nameof(TempHashSet<Nugget>.Alloc) } m
-            && m.DeclaringType == typeof(TempHashSet<Nugget>));
-        Assert.Contains(nuggetCode, ci => ci.opcode == OpCodes.Callvirt
-            && ci.operand is MethodInfo { Name: nameof(IDisposable.Dispose) } m
-            && m.DeclaringType == typeof(TempHashSet<Nugget>));
+        Assert.Equal(36, nuggetCode.Count);
+        for (int i = 0; i < 33; i++)
+        {
+            Assert.Equal(nuggetOrig[i].opcode, nuggetCode[i].opcode);
+        }
+        Assert.True(nuggetCode[34].Calls(AccessTools.Method(typeof(NonSimUpdateAlloc), nameof(NonSimUpdateAlloc.ScanAddableDots))));
+        Assert.DoesNotContain(nuggetCode, ci => ci.opcode == OpCodes.Newobj);
         var earlyRet = Assert.IsType<Label>(nuggetCode[32].operand);
         Assert.Contains(earlyRet, nuggetCode[^1].labels);
         Assert.Equal(OpCodes.Ret, nuggetCode[^1].opcode);
@@ -150,7 +148,7 @@ public sealed class NonSimUpdateAllocTests
             Assert.Equal(1, _fastParallelCount);
             Assert.Equal(new (object, SceneRoot)[] { (effects[0], sim), (effects[1], sim), (effects[2], sim) }, _updatedEffects);
             Assert.NotNull(_lastFastParallelArgs);
-            FastParallelCall call = _lastFastParallelArgs!;
+            FastParallelCall call = _lastFastParallelArgs;
             Assert.Equal(0, call.From);
             Assert.Equal(3, call.To);
             Assert.Same(NonSimUpdateAlloc.ShipBatchUpdateAction, call.Body);
@@ -167,7 +165,7 @@ public sealed class NonSimUpdateAllocTests
             Assert.Throws<InvalidOperationException>(() => invokeUpdate(sim));
             Assert.NotNull(_lastFastParallelArgs);
             NonSimUpdateAlloc.ShipBatchUpdateState thrownState = Assert.IsType<NonSimUpdateAlloc.ShipBatchUpdateState>(
-                _lastFastParallelArgs!.Data);
+                _lastFastParallelArgs.Data);
             Assert.Null(thrownState.Batch);
             Assert.Null(thrownState.Root);
             _throwOnEffect = null;
@@ -368,22 +366,30 @@ public sealed class NonSimUpdateAllocTests
     }
 
     [Fact]
-    public void SimNuggetUpdateRecyclesTempHashSetOnEarlyReturnNormalAndThrow()
+    public void SimNuggetUpdateSkipsEmptyScanPreservesRadarRefreshAndScansZeroAlloc()
     {
         var patch = new Harmony(TestId + ".nugget");
         var spy = new Harmony(TestId + ".nugget.spy");
-        using IDisposable poolSpy = CountRecycles<TempHashSet<Nugget>>(static () => TempHashSet<Nugget>.Alloc().Dispose());
+        using IDisposable setPoolSpy = CountRecycles<TempHashSet<Nugget>>(static () => TempHashSet<Nugget>.Alloc().Dispose());
+        using IDisposable hitsPoolSpy = CountRecycles<TempList<Geo<Nugget, Vector2>>>(
+            static () => TempList<Geo<Nugget, Vector2>>.Alloc().Dispose(),
+            static () => _hitsDisposes++);
+        using IDisposable sortedPoolSpy = CountRecycles<TempList<Nugget>>(
+            static () => TempList<Nugget>.Alloc().Dispose(),
+            static () => _sortedDisposes++);
         try
         {
             MethodInfo getRadar = AccessTools.Method(typeof(SimShipsManager), nameof(SimShipsManager.GetRadarCirclesForTeam), [typeof(int), typeof(bool)]);
             MethodInfo addDotBatch = AccessTools.Method(typeof(SimNuggetManager), "AddToNuggetDotBatch", [typeof(SimNuggetManager.INuggetDotInfo), typeof(IntVector2)]);
-            foreach (MethodInfo stub in new[] { getRadar, addDotBatch })
+            MethodInfo teamSeesHidden = AccessTools.Method(typeof(SimModeManager), nameof(SimModeManager.TeamSeesHiddenObjects), [typeof(int)]);
+            foreach (MethodInfo stub in new[] { getRadar, addDotBatch, teamSeesHidden })
             {
                 Assert.True(Patcher.TryDisableInlining(stub, out string? err), err);
             }
 
             spy.Patch(getRadar, prefix: new HarmonyMethod(typeof(NonSimUpdateAllocTests), nameof(GetRadarCirclesStub)));
             spy.Patch(addDotBatch, prefix: new HarmonyMethod(typeof(NonSimUpdateAllocTests), nameof(AddToNuggetDotBatchStub)));
+            spy.Patch(teamSeesHidden, prefix: new HarmonyMethod(typeof(NonSimUpdateAllocTests), nameof(TeamSeesHiddenStub)));
             patch.Patch(NonSimUpdateAlloc.SimNuggetUpdate,
                 transpiler: new HarmonyMethod(typeof(NonSimUpdateAlloc), nameof(NonSimUpdateAlloc.Transpiler)));
 
@@ -397,6 +403,7 @@ public sealed class NonSimUpdateAllocTests
 
             var mgr = (SimNuggetManager)RuntimeHelpers.GetUninitializedObject(typeof(SimNuggetManager));
             AccessTools.Field(typeof(SimComponent), "<Sim>k__BackingField").SetValue(mgr, sim);
+            mgr.DotTeam = 2;
             var addableTree = new GeoTree<Nugget, Vector2>();
             var addableKeys = new Dictionary<Nugget, int>();
             AccessTools.Field(typeof(SimNuggetManager), "_dynamicNuggets").SetValue(mgr, new List<Nugget>());
@@ -406,47 +413,155 @@ public sealed class NonSimUpdateAllocTests
             var invokeUpdate = (Action<SceneRoot>)Delegate.CreateDelegate(
                 typeof(Action<SceneRoot>), mgr, NonSimUpdateAlloc.SimNuggetUpdate);
 
-            // 1. IsUsingDots == false: early return BEFORE TempHashSet.Alloc (0 recycles).
+            // 1. IsUsingDots == false: early return BEFORE GetRadarCirclesForTeam and any pool checkout.
             _disposes = 0;
-            _radarCircles = [];
+            _hitsDisposes = 0;
+            _sortedDisposes = 0;
+            _radarCalls = 0;
+            _lastRadarTeam = -1;
+            _lastRadarDeterministic = false;
+            _teamSeesHidden = false;
+            _radarCircles = [new SightCircle(new Circle(0f, 0f, 100f), null, new object(), Time.Zero)];
             _throwInRadarCircles = false;
             _throwInAddDotBatch = false;
             _addedDotNuggets = [];
             mgr.IsUsingDots = false;
             invokeUpdate(sim);
+            Assert.Equal(0, _radarCalls);
             Assert.Equal(0, _disposes);
+            Assert.Equal(0, _hitsDisposes);
+            Assert.Equal(0, _sortedDisposes);
 
-            // 2. IsUsingDots == true, no nuggets found (Count <= 0 early return): still recycles TempHashSet.
+            // 2. Empty _addableDotsTreeKeys with IsUsingDots == true: still triggers deterministic radar refresh,
+            //    bypasses GeoTree scan completely (even with a sentinel entry in addableTree), and checks out 0 pools.
             mgr.IsUsingDots = true;
+            Nugget sentinel = MakeNugget(1u);
+            int sentinelKey = addableTree.AddGetKey(sentinel, new Vector2(0f, 0f));
             invokeUpdate(sim);
-            Assert.Equal(1, _disposes);
+            Assert.Equal(1, _radarCalls);
+            Assert.Equal(2, _lastRadarTeam);
+            Assert.True(_lastRadarDeterministic);
+            Assert.Equal(0, _disposes);
+            Assert.Equal(0, _hitsDisposes);
+            Assert.Equal(0, _sortedDisposes);
+            Assert.Empty(_addedDotNuggets);
+            Assert.True(addableTree.Remove(sentinelKey));
 
-            // 3. Normal path with 2 unscanned nuggets: scans, removes from tree, adds in UniqueID order, and recycles.
-            Nugget n20 = MakeNugget(20u);
-            Nugget n10 = MakeNugget(10u);
-            addableKeys[n20] = addableTree.AddGetKey(n20, new Vector2(1f, 2f));
-            addableKeys[n10] = addableTree.AddGetKey(n10, new Vector2(2f, 1f));
-            _radarCircles = [new SightCircle(new Circle(0f, 0f, 100f), null, new object(), Time.Zero)];
+            // 3. Exception inside GetRadarCirclesForTeam still propagates with 0 leaked/recycled pools.
+            _throwInRadarCircles = true;
+            Assert.Throws<InvalidOperationException>(() => invokeUpdate(sim));
+            Assert.Equal(2, _radarCalls);
+            Assert.Equal(0, _disposes);
+            Assert.Equal(0, _hitsDisposes);
+            _throwInRadarCircles = false;
+
+            // 4. Non-empty _addableDotsTreeKeys: overlapping circles, hidden nebula filter, deduplication, and UniqueID order.
+            Nugget n30 = MakeNugget(30u);
+            Nugget n10 = MakeNugget(10u, hidden: 5);
+            Nugget n20 = MakeNugget(20u, hidden: 7);
+            Nugget n40 = MakeNugget(40u);
+            addableKeys[n30] = addableTree.AddGetKey(n30, new Vector2(2f, 1f));
+            addableKeys[n10] = addableTree.AddGetKey(n10, new Vector2(1f, 2f));
+            addableKeys[n20] = addableTree.AddGetKey(n20, new Vector2(3f, 3f));
+            addableKeys[n40] = addableTree.AddGetKey(n40, new Vector2(999f, 999f));
+            _radarCircles =
+            [
+                new SightCircle(new Circle(0f, 0f, 100f), null, new object(), Time.Zero),
+                new SightCircle(new Circle(1f, 0f, 100f), 5, new object(), Time.Zero),
+                new SightCircle(new Circle(500f, 500f, 50f), null, new object(), Time.Zero),
+            ];
             invokeUpdate(sim);
-            Assert.Equal(2, _disposes);
-            Assert.Equal(new SimNuggetManager.INuggetDotInfo[] { n10, n20 }, _addedDotNuggets);
+            Assert.Equal(new SimNuggetManager.INuggetDotInfo[] { n10, n30 }, _addedDotNuggets);
             Assert.True(((SimNuggetManager.INuggetDotInfo)n10).IsScanned);
+            Assert.True(((SimNuggetManager.INuggetDotInfo)n30).IsScanned);
+            Assert.False(((SimNuggetManager.INuggetDotInfo)n20).IsScanned);
+            Assert.False(((SimNuggetManager.INuggetDotInfo)n40).IsScanned);
+            Assert.Equal(2, addableKeys.Count);
+            Assert.Equal(2, addableTree.Count);
+            Assert.Equal(1, _disposes);
+            Assert.Equal(1, _hitsDisposes);
+            Assert.Equal(1, _sortedDisposes);
+
+            // 5. Same radar circles, TeamSeesHiddenObjects flips true: scans hidden n20 (never skips on unchanged circles).
+            _addedDotNuggets.Clear();
+            _teamSeesHidden = true;
+            invokeUpdate(sim);
+            Assert.Equal(new SimNuggetManager.INuggetDotInfo[] { n20 }, _addedDotNuggets);
             Assert.True(((SimNuggetManager.INuggetDotInfo)n20).IsScanned);
+            Assert.Single(addableKeys);
+            Assert.Equal(2, _disposes);
+            Assert.Equal(2, _hitsDisposes);
+            Assert.Equal(2, _sortedDisposes);
+
+            // 6. Same radar circles, n40 moves into radar range: still scanned immediately.
+            _addedDotNuggets.Clear();
+            _teamSeesHidden = false;
+            addableTree.Move(addableKeys[n40], new Vector2(5f, 5f));
+            invokeUpdate(sim);
+            Assert.Equal(new SimNuggetManager.INuggetDotInfo[] { n40 }, _addedDotNuggets);
             Assert.Empty(addableKeys);
             Assert.Equal(0, addableTree.Count);
 
-            // 4. Exception inside GetRadarCirclesForTeam: TempHashSet still recycled.
-            _throwInRadarCircles = true;
-            Assert.Throws<InvalidOperationException>(() => invokeUpdate(sim));
-            Assert.Equal(3, _disposes);
-
-            // 5. Exception inside AddToNuggetDotBatch: TempHashSet still recycled.
-            _throwInRadarCircles = false;
+            // 7. Exception inside AddToNuggetDotBatch: all temporary pools are still recycled cleanly.
             _throwInAddDotBatch = true;
-            Nugget n30 = MakeNugget(30u);
-            addableKeys[n30] = addableTree.AddGetKey(n30, new Vector2(3f, 3f));
+            Nugget n50 = MakeNugget(50u);
+            addableKeys[n50] = addableTree.AddGetKey(n50, new Vector2(3f, 3f));
+            int prevSet = _disposes;
+            int prevHits = _hitsDisposes;
+            int prevSorted = _sortedDisposes;
             Assert.Throws<InvalidOperationException>(() => invokeUpdate(sim));
-            Assert.Equal(4, _disposes);
+            Assert.Equal(prevSet + 1, _disposes);
+            Assert.Equal(prevHits + 1, _hitsDisposes);
+            Assert.Equal(prevSorted + 1, _sortedDisposes);
+            _throwInAddDotBatch = false;
+            addableKeys.Clear();
+            addableTree.Clear();
+
+            // 8. Zero per-circle closure / enumerator / boxing allocations on warm non-empty scan across 8 radar circles.
+            Nugget h1 = MakeNugget(101u, hidden: 9);
+            Nugget far1 = MakeNugget(102u);
+            Nugget far2 = MakeNugget(103u);
+            addableKeys[h1] = addableTree.AddGetKey(h1, new Vector2(2f, 2f));
+            addableKeys[far1] = addableTree.AddGetKey(far1, new Vector2(2000f, 2000f));
+            addableKeys[far2] = addableTree.AddGetKey(far2, new Vector2(-2000f, -2000f));
+            _radarCircles =
+            [
+                new SightCircle(new Circle(0f, 0f, 100f), null, new object(), Time.Zero),
+                new SightCircle(new Circle(10f, 0f, 100f), 1, new object(), Time.Zero),
+                new SightCircle(new Circle(20f, 0f, 100f), 2, new object(), Time.Zero),
+                new SightCircle(new Circle(30f, 0f, 100f), 3, new object(), Time.Zero),
+                new SightCircle(new Circle(40f, 0f, 100f), 4, new object(), Time.Zero),
+                new SightCircle(new Circle(50f, 0f, 100f), 5, new object(), Time.Zero),
+                new SightCircle(new Circle(60f, 0f, 100f), 6, new object(), Time.Zero),
+                new SightCircle(new Circle(70f, 0f, 100f), 7, new object(), Time.Zero),
+            ];
+            invokeUpdate(sim); // warm JIT + GeoTree TempStack + TempList + TempHashSet pools
+            const int iterations = 2_000;
+            long beforeNonEmpty = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < iterations; i++)
+            {
+                invokeUpdate(sim);
+            }
+            long allocatedNonEmpty = GC.GetAllocatedBytesForCurrentThread() - beforeNonEmpty;
+            Assert.InRange(allocatedNonEmpty, 0, 256);
+
+            // 9. Zero allocations and zero pool checkouts on warm empty _addableDotsTreeKeys fast path.
+            addableKeys.Clear();
+            addableTree.Clear();
+            invokeUpdate(sim);
+            int hitsBeforeEmpty = _hitsDisposes;
+            int setsBeforeEmpty = _disposes;
+            int radarBeforeEmpty = _radarCalls;
+            long beforeEmpty = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < iterations; i++)
+            {
+                invokeUpdate(sim);
+            }
+            long allocatedEmpty = GC.GetAllocatedBytesForCurrentThread() - beforeEmpty;
+            Assert.InRange(allocatedEmpty, 0, 256);
+            Assert.Equal(hitsBeforeEmpty, _hitsDisposes);
+            Assert.Equal(setsBeforeEmpty, _disposes);
+            Assert.Equal(radarBeforeEmpty + iterations, _radarCalls);
         }
         finally
         {
@@ -454,15 +569,20 @@ public sealed class NonSimUpdateAllocTests
             _addedDotNuggets = null;
             _throwInRadarCircles = false;
             _throwInAddDotBatch = false;
+            _teamSeesHidden = false;
             patch.UnpatchAll(TestId + ".nugget");
             spy.UnpatchAll(TestId + ".nugget.spy");
         }
     }
 
-    private static Nugget MakeNugget(uint id)
+    private static Nugget MakeNugget(uint id, int? hidden = null)
     {
         var nugget = (Nugget)RuntimeHelpers.GetUninitializedObject(typeof(Nugget));
         AccessTools.Field(typeof(SimObject), "<UniqueID>k__BackingField").SetValue(nugget, default(ObjectID) + id);
+        if (hidden.HasValue)
+        {
+            AccessTools.Field(typeof(Nugget), "<IsHiddenToSight>k__BackingField").SetValue(nugget, hidden);
+        }
         return nugget;
     }
 
@@ -476,6 +596,12 @@ public sealed class NonSimUpdateAllocTests
         string? ProfilerName);
 
     [ThreadStatic] private static int _disposes;
+    [ThreadStatic] private static int _hitsDisposes;
+    [ThreadStatic] private static int _sortedDisposes;
+    [ThreadStatic] private static int _radarCalls;
+    [ThreadStatic] private static int _lastRadarTeam;
+    [ThreadStatic] private static bool _lastRadarDeterministic;
+    [ThreadStatic] private static bool _teamSeesHidden;
     [ThreadStatic] private static bool _incompatible;
     [ThreadStatic] private static int _reboundCount;
     [ThreadStatic] private static int _fastParallelCount;
@@ -497,13 +623,20 @@ public sealed class NonSimUpdateAllocTests
     [ThreadStatic] private static bool _throwInAddDotBatch;
     [ThreadStatic] private static List<SimNuggetManager.INuggetDotInfo>? _addedDotNuggets;
 
-    private static IDisposable CountRecycles<T>(Action warmCctor) where T : class
+    private static IDisposable CountRecycles<T>(Action warmCctor, Action? onRecycle = null) where T : class
     {
         warmCctor();
         Deinitializer<T>? prev = ObjectPool<T>.Deinitializer;
         ObjectPool<T>.Deinitializer = obj =>
         {
-            _disposes++;
+            if (onRecycle != null)
+            {
+                onRecycle();
+            }
+            else
+            {
+                _disposes++;
+            }
             prev?.Invoke(obj);
         };
         return new RestoreAction(() => ObjectPool<T>.Deinitializer = prev);
@@ -608,13 +741,22 @@ public sealed class NonSimUpdateAllocTests
         return false;
     }
 
-    public static bool GetRadarCirclesStub(ref IReadOnlyList<SightCircle> __result)
+    public static bool GetRadarCirclesStub(int team, bool deterministic, ref IReadOnlyList<SightCircle> __result)
     {
+        _radarCalls++;
+        _lastRadarTeam = team;
+        _lastRadarDeterministic = deterministic;
         if (_throwInRadarCircles)
         {
             throw new InvalidOperationException("radar boom");
         }
         __result = _radarCircles ?? Array.Empty<SightCircle>();
+        return false;
+    }
+
+    public static bool TeamSeesHiddenStub(ref bool __result)
+    {
+        __result = _teamSeesHidden;
         return false;
     }
 

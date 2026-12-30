@@ -67,6 +67,9 @@ internal static class Patcher
         .. WeaponSightsAlloc.Patches,
         .. PoolLeakFixes.Patches,
         .. NonSimUpdateAlloc.Patches,
+        .. LargeMapHudOptimizations.Patches,
+        .. ExplorationFastPath.Patches,
+        .. IdleShipTickSkip.Patches,
         .. VanillaBugFixes.Patches,
         .. TickBudget.Patches,
         .. FastParallelStats.Patches,
@@ -121,6 +124,9 @@ internal static class Patcher
             if (ParallelIdleParking.Requested) _ = ParallelIdleParking.Initialize();
             if (BeamOwnBodySkip.Requested) _ = BeamOwnBodySkip.Initialize();
             if (SceneBucketRemove.Requested) SceneBucketRemove.Initialize();
+            if (LargeMapHudOptimizations.Requested) LargeMapHudOptimizations.Initialize();
+            if (ExplorationFastPath.Requested) _ = ExplorationFastPath.Initialize();
+            if (IdleShipTickSkip.Requested) _ = IdleShipTickSkip.Initialize();
             Log.Info($"Patched {patches.Count} methods + {inlinerCount} R2R inliners in {sw.ElapsedMilliseconds} ms");
             return true;
         }
@@ -139,7 +145,7 @@ internal static class Patcher
     /// <summary>Undoes every patch of this mod; throws if any is still installed afterwards (game is then not vanilla).</summary>
     internal static void RollBack(Action unpatchAll)
     {
-        BlueprintToggleEvaluation.EndValidatedUpdate();
+        BlueprintToggleEvaluation.Reset();
         BlueprintToggleUpdates.Disable();
         SmoothedActiveSet.Disable();
         ThermalValueCoalesce.Disable();
@@ -154,6 +160,9 @@ internal static class Patcher
         ColorUpdateStayRegistered.Disable();
         SceneBucketRemove.Disable();
         BroadPhaseUnBuffer.Disable();
+        LargeMapHudOptimizations.Disable();
+        ExplorationFastPath.Disable();
+        IdleShipTickSkip.Disable();
         // Before unpatching: no compile callback may forward a detour that is being removed.
         if (!SharedGenericRetarget.Disable()) Log.Info("Unofficial Patch: shared generic retarget listener could not be removed (inert).");
         List<MethodBase> sharedOurs = Harmony.GetAllPatchedMethods()
