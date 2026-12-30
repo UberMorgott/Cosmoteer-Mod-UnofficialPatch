@@ -129,8 +129,14 @@ public class BlueprintToggleUpdatesTests : IDisposable
         Assert.NotNull(BlueprintToggleUpdates.ScanAssembly(AssemblyBuilder.DefineDynamicAssembly(new AssemblyName("UnofficialPatch.Tests.Dynamic"), AssemblyBuilderAccess.Run)));
         Assert.Null(BlueprintToggleUpdates.ScanAssembly(AssemblyBuilder.DefineDynamicAssembly(new AssemblyName("DMDASM.UnofficialPatch.Tests"), AssemblyBuilderAccess.Run)));
         // Whatever Harmony created while patching in this process is known.
-        Assert.True(Patcher.Apply());
-        new Harmony(Patcher.HarmonyId).UnpatchAll(Patcher.HarmonyId);
+        try
+        {
+            Assert.True(Patcher.Apply());
+        }
+        finally
+        {
+            Patcher.RollBack(() => new Harmony(Patcher.HarmonyId).UnpatchAll(Patcher.HarmonyId));
+        }
         Assert.All(AppDomain.CurrentDomain.GetAssemblies().Where(a => a.IsDynamic && !a.GetName().Name!.StartsWith("UnofficialPatch.Tests", StringComparison.Ordinal)),
             a => Assert.True(BlueprintToggleUpdates.IsKnownDynamic(a), a.GetName().Name));
     }
@@ -154,7 +160,7 @@ public class BlueprintToggleUpdatesTests : IDisposable
         finally
         {
             BlueprintToggleUpdates.Scan = scan;
-            new Harmony(Patcher.HarmonyId).UnpatchAll(Patcher.HarmonyId);
+            Patcher.RollBack(() => new Harmony(Patcher.HarmonyId).UnpatchAll(Patcher.HarmonyId));
         }
     }
 
@@ -216,7 +222,7 @@ public class BlueprintToggleUpdatesTests : IDisposable
         finally
         {
             BlueprintToggleEvaluation.EndValidatedUpdate();
-            new Harmony(Patcher.HarmonyId).UnpatchAll(Patcher.HarmonyId);
+            Patcher.RollBack(() => new Harmony(Patcher.HarmonyId).UnpatchAll(Patcher.HarmonyId));
         }
     }
 
@@ -330,7 +336,7 @@ public class BlueprintToggleUpdatesTests : IDisposable
         finally
         {
             BlueprintToggleEvaluation.EndValidatedUpdate();
-            new Harmony(Patcher.HarmonyId).UnpatchAll(Patcher.HarmonyId);
+            Patcher.RollBack(() => new Harmony(Patcher.HarmonyId).UnpatchAll(Patcher.HarmonyId));
         }
     }
 
@@ -354,7 +360,7 @@ public class BlueprintToggleUpdatesTests : IDisposable
         finally
         {
             BlueprintToggleEvaluation.EndValidatedUpdate();
-            new Harmony(Patcher.HarmonyId).UnpatchAll(Patcher.HarmonyId);
+            Patcher.RollBack(() => new Harmony(Patcher.HarmonyId).UnpatchAll(Patcher.HarmonyId));
         }
     }
 
@@ -384,7 +390,7 @@ public class BlueprintToggleUpdatesTests : IDisposable
         finally
         {
             BlueprintToggleEvaluation.EndValidatedUpdate();
-            new Harmony(Patcher.HarmonyId).UnpatchAll(Patcher.HarmonyId);
+            Patcher.RollBack(() => new Harmony(Patcher.HarmonyId).UnpatchAll(Patcher.HarmonyId));
         }
     }
 

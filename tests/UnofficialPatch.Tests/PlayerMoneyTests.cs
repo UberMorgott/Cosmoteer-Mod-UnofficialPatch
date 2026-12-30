@@ -56,7 +56,7 @@ public class PlayerMoneyTests
         }
         finally
         {
-            new Harmony(Patcher.HarmonyId).UnpatchAll(Patcher.HarmonyId);
+            Patcher.RollBack(() => new Harmony(Patcher.HarmonyId).UnpatchAll(Patcher.HarmonyId));
         }
     }
 

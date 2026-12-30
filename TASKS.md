@@ -1,8 +1,30 @@
 # Unofficial Patch mod: open tasks
 
-Current release: **0.4.0** (Cosmoteer `0.30.5`).
+Current release: **0.5.0** (Cosmoteer `0.30.5`).
 Every shipped optimization is ON by default (zero experimental/opt-in features
 remain). Diagnostic flags (`FP_STATS`, `FP_THREADS`, `TOI_VERIFY`) remain off.
+
+## Completed in v0.5.0
+
+- [x] Added `BlueprintQueryIndex` (`UNOFFICIAL_PATCH_BLUEPRINT_QUERY_INDEX=0`):
+  scoped lazy `O(1)` spatial indices inside `ShipUpdateInfo.CanApplyBlueprints`
+  and pooled `TempHashSet<DoorInfo>` door-copy deduplication (`O(D²)` → `O(D)`)
+  in `SelectPartsState.CopyParts`.
+- [x] Added `PathingBfsPool` (`UNOFFICIAL_PATCH_PATHING_BFS_POOL=0`): pooled
+  `TempHashSet` + dual `TempQueue` with guaranteed `finally` disposal in
+  `PathManager.BreadthFirstPassabilitySearch` (bit-exact traversal order).
+- [x] Added `WorldExitLeakFixes` (`UNOFFICIAL_PATCH_WORLD_EXIT_LEAK_FIXES=0`):
+  disposes `BuildToolbox._ftlOverlayTex` VRAM texture in `GameGui.Dispose` and
+  clears stale `BaseSelectionState.s_flashingDoors` entries for the disposed
+  `SimRoot`.
+- [x] Added `RepairOverclockFix` (`UNOFFICIAL_PATCH_REPAIR_OVERCLOCK_FIX=0`):
+  fixes `ShipConstructionToggle.OnConstructionChanged` ignoring `IsRepair` so
+  Repair All preserves overclocks (leaving `Ship.SaveDesignToTextureData`
+  untouched).
+- [x] Added per-module Harmony compatibility backoff in `Patcher.cs`: validates
+  original vanilla IL before filtering and backs off only the colliding atomic
+  patch group with a `WRN` log entry when another Harmony mod patches that
+  target (game DLL mismatches still roll back all patches to vanilla).
 
 ## Completed in v0.4.0
 
@@ -41,15 +63,15 @@ remain). Diagnostic flags (`FP_STATS`, `FP_THREADS`, `TOI_VERIFY`) remain off.
 
 - [ ] Run clean matched A/B D3D11 benchmarks on the local RTX 5070 Ti
   (`bench.exe` on `scenarios\fleet-combat.json` x1 and x8, plus moving-fleet /
-  far-view, with frame-hash capture enabled) comparing vanilla vs `0.4.0`.
+  far-view, with frame-hash capture enabled) comparing vanilla vs `0.5.0`.
 - [ ] Refresh headline FPS numbers (currently preliminary pre-0.3.0
   measurements) in `README.md`, `mod.rules`, and all 8 `docs/workshop/*.txt`
   files.
 - [ ] Capture fresh same-tick screenshots (`docs/workshop_screens/*`) for
-  vanilla vs `0.4.0` at the same sim tick and camera (x1 and x8), labeled with
+  vanilla vs `0.5.0` at the same sim tick and camera (x1 and x8), labeled with
   tick, instant FPS, and 60 s run average.
 
 ## Multiplayer verification
 
-- [ ] Live MP lobby check with `0.4.0` on all sides (`ModifiesGameplay = true`:
+- [ ] Live MP lobby check with `0.5.0` on all sides (`ModifiesGameplay = true`:
   mixed lobbies are not supported).

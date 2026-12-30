@@ -27,7 +27,11 @@ internal static class Log
         }
     }
 
+    internal static Action<string>? TestSink;
+
     public static void Info(string msg) => Write("INF", msg);
+
+    public static void Warn(string message) => Write("WRN", message);
 
     public static void Error(string key, Exception ex)
     {
@@ -46,6 +50,13 @@ internal static class Log
 
     private static void Write(string level, string msg)
     {
+        Action<string>? sink = TestSink;
+        if (_path == null && sink == null)
+        {
+            return;
+        }
+        string line = $"[{DateTime.Now:HH:mm:ss}] {level} {msg}";
+        sink?.Invoke(line);
         if (_path == null)
         {
             return;
@@ -54,7 +65,7 @@ internal static class Log
         {
             lock (Gate)
             {
-                File.AppendAllText(_path, $"[{DateTime.Now:HH:mm:ss}] {level} {msg}{Environment.NewLine}");
+                File.AppendAllText(_path, line + Environment.NewLine);
             }
         }
         catch

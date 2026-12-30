@@ -7,7 +7,7 @@ Unofficial Patch is an attempt to speed up Cosmoteer and cure its ailments. It
 is made mainly to raise performance in single player and multiplayer. Bugs
 found along the way are fixed too, hence "unofficial patch". Ships, parts,
 balance and visuals stay vanilla. Every optimization is enabled by default with
-zero visual loss. Current version: **0.4.0** (Cosmoteer `0.30.5`). Full
+zero visual loss. Current version: **0.5.0** (Cosmoteer `0.30.5`). Full
 technical list: [FIXES.md](FIXES.md).
 
 ## Install
@@ -22,13 +22,13 @@ version of the mod.
 ## Performance
 
 Whole mod vs vanilla, 40-ship battle, 60-second average (preliminary pre-0.3.0
-measurements, before the `0.3.0`–`0.4.0` optimizations listed below): normal
+measurements, before the `0.3.0`–`0.5.0` optimizations listed below): normal
 speed 18.4 → 28.9 FPS; at x8 speed 7.6 → 21.2 FPS, frame p99 276 → 133 ms.
 
 Standalone FPS numbers below are from preliminary pre-0.3.0 measurements in
-the same battle on the test system below and are approximate; `0.3.0`–`0.4.0`
-add the rendering, physics, thermal-glow, large-sector and memory optimizations
-below on top. Headless verification on `0.3.1` confirmed bit-exact simulation
+the same battle on the test system below and are approximate; `0.3.0`–`0.5.0`
+add the rendering, physics, thermal-glow, large-sector, blueprint, pathing and
+memory optimizations below on top. Headless verification on `0.3.1` confirmed bit-exact simulation
 determinism (`100` sampled hashes over `3000` combat ticks, `3000/3000` nebula
 ticks) and `-67%` to `-77%` allocation reduction in 40-ship headless
 benchmarks. Headless verification on `0.4.0` confirmed bit-exact simulation
@@ -45,6 +45,18 @@ hashes across `debris-sector` (`94.2 → 510.6 FPS`, `2,842 → 32.2 KiB/fr`,
 `121.6 → 72.6 ms`, `40/40` hashes), 40-ship `fleet-move` (`26.6 → 71.6 FPS`,
 p99 `68.8 → 26.5 ms`, `30/30` hashes), and a real 34.7 MB Career save
 (`261 → 58 KiB/fr`, `12/12` hashes).
+
+- **Huge blueprints & crew-pathing BFS (`0.5.0`, default-ON, zero
+  visual/gameplay loss):**
+  - **Huge-blueprint query index (`BlueprintQueryIndex`):** builds scoped,
+    lazily populated `O(1)` spatial indices inside
+    `ShipUpdateInfo.CanApplyBlueprints` and replaces `O(D²)` door-copy lookups
+    in `SelectPartsState.CopyParts` with a pooled `TempHashSet<DoorInfo>`
+    (`O(D)`).
+  - **Pooled crew-pathing BFS (`PathingBfsPool`):** reuses a pooled
+    `TempHashSet` and dual `TempQueue` with guaranteed `finally` disposal in
+    `PathManager.BreadthFirstPassabilitySearch`, preserving bit-exact traversal
+    order.
 
 - **Large explored sectors, asteroid fields, wrecks & scattered loot (`0.4.0`,
   default-ON, zero visual/gameplay loss):**
@@ -150,6 +162,15 @@ p99 `68.8 → 26.5 ms`, `30/30` hashes), and a real 34.7 MB Career save
 
 ## Bug fixes
 
+- **Repair All overclock preservation (`0.5.0`):**
+  `ShipConstructionToggle.OnConstructionChanged` ignored `IsRepair`, causing
+  Repair All to trip `OverclockConstructionOverride` and reset or lose
+  overclocks. Pure repair additions now preserve overclocks, while queued
+  removals (including underlying part replacements) still count as non-repairs
+  and `Ship.SaveDesignToTextureData` stays untouched.
+- **World-exit VRAM & flashing-door leaks (`0.5.0`):** disposes
+  `BuildToolbox._ftlOverlayTex` in `GameGui.Dispose` and removes stale
+  `BaseSelectionState.s_flashingDoors` entries for the disposed `SimRoot`.
 - **Multiplayer desyncs:** player money, station delivery missions and crew
   working on another ship's job could be changed from two places at once, so
   players' games could drift apart. These changes are now applied one by one
@@ -169,6 +190,18 @@ p99 `68.8 → 26.5 ms`, `30/30` hashes), and a real 34.7 MB Career save
 - The mod log writes a short network summary every 10 seconds (freezes, ping
   per player) to help find the cause of multiplayer lag.
 
+## Mod compatibility
+
+- **Per-module Harmony backoff (`0.5.0`):** `Patcher` validates original
+  vanilla IL before filtering and backs off only the colliding atomic patch
+  group (`PlayerMoney` + `PlayerMoneyFlush`, `ShaderConstantBoxing` +
+  `D3D11StateCache`, `RoofSetupSkip`, etc.) when another C# Harmony mod loads
+  before `UnofficialPatch` and patches a target or dependency at startup
+  (plus per-frame runtime guards for D3D11, Roof, Blueprints, Smoothed and
+  Exploration), logging a `WRN` entry instead of disabling the entire mod.
+  Game DLL updates that change vanilla IL still roll back everything to
+  vanilla. In multiplayer, all peers still need identical effective mod sets.
+
 ## Test system
 
 - CPU: AMD Ryzen 7 9800X3D, 8 cores / 16 threads, 4.7 GHz base, up to 5.2 GHz
@@ -178,7 +211,7 @@ p99 `68.8 → 26.5 ms`, `30/30` hashes), and a real 34.7 MB Career save
 - Storage: Fanxiang S880 4 TB, M.2 NVMe PCIe 4.0 x4, rated up to 7300 MB/s
   read / 6800 MB/s write
 - OS: Windows 11 IoT Enterprise LTSC 2024 (24H2), build 26100.8037
-- Cosmoteer 0.30.5 (Steam build 26230688), Unofficial Patch 0.4.0
+- Cosmoteer 0.30.5 (Steam build 26230688), Unofficial Patch 0.5.0
   (benchmark numbers above are preliminary pre-0.3.0 measurements; headless
   allocation and determinism figures are from `0.3.1`–`0.4.0`)
 
@@ -191,7 +224,8 @@ All measurements and development were done on this PC.
 ## Build and test
 
 Requires the .NET 10 SDK and a local Cosmoteer install (`GameBin` in
-`UnofficialPatch.csproj`). Headless unit test suite: `549/549` passing.
+`UnofficialPatch.csproj`). Headless unit tests run via xUnit v3 without a game
+instance.
 
 ```powershell
 dotnet build

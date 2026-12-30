@@ -910,8 +910,14 @@ public sealed class ThermalValueCoalesceTests
     private static void Patched(bool withCounter, Action body)
     {
         var own = new Harmony(Patcher.HarmonyId);
+        bool enabledRetarget = false;
         try
         {
+            if (!SharedGenericRetarget.IsEnabled)
+            {
+                Assert.True(SharedGenericRetarget.Enable([ThermalValueCoalesce.Target], out string? retargetError), retargetError);
+                enabledRetarget = true;
+            }
             own.Patch(SmoothedActiveSet.Target,
                 prefix: new HarmonyMethod(typeof(SmoothedActiveSet), nameof(SmoothedActiveSet.Prefix)),
                 finalizer: new HarmonyMethod(typeof(SmoothedActiveSet), nameof(SmoothedActiveSet.Finalizer)));
@@ -932,6 +938,11 @@ public sealed class ThermalValueCoalesceTests
             ThermalValueCoalesce.SetForeign(null);
             ColorUpdateStayRegistered.Disable();
             ColorUpdateStayRegistered.SetForeign(null);
+            if (enabledRetarget)
+            {
+                Assert.True(SharedGenericRetarget.Disable());
+                _ = SharedGenericRetarget.TakeFailed();
+            }
             own.UnpatchAll(Patcher.HarmonyId);
             _ = SharedGenericRetarget.RestoreIfUnpatched(ThermalValueCoalesce.Target);
         }

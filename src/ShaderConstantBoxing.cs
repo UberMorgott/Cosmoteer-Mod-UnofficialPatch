@@ -51,6 +51,28 @@ internal static class ShaderConstantBoxing
         return parameter.IsPointer ? parameter.GetElementType()! : parameter;
     }
 
+    internal static MethodInfo IsDataDirtyDefinition =>
+        AccessTools.Method(ConstantType, "IsDataDirty")
+        ?? throw new MissingMethodException(ConstantType.FullName, "IsDataDirty");
+
+    /// <summary>Generic <c>IsDataDirty&lt;T&gt;</c> definition plus its eight concrete value-type instantiations.</summary>
+    internal static IEnumerable<MethodBase> IsDataDirtyDependencies()
+    {
+        MethodInfo dirty = IsDataDirtyDefinition;
+        yield return dirty;
+        foreach (MethodInfo target in Targets)
+        {
+            yield return dirty.MakeGenericMethod(ValueType(target));
+        }
+    }
+
+    /// <summary>All native methods bypassed or relied on by <see cref="ShaderConstantBoxing"/>.</summary>
+    internal static IEnumerable<MethodBase> Dependencies()
+    {
+        foreach (MethodBase dirty in IsDataDirtyDependencies()) yield return dirty;
+        foreach (MethodInfo eq in EqualityDependencies()) yield return eq;
+    }
+
     /// <summary>Object equality, IEquatable dispatch and their shared by-reference implementation for game/SharpDX values.</summary>
     internal static IEnumerable<MethodInfo> EqualityDependencies()
     {
@@ -69,7 +91,7 @@ internal static class ShaderConstantBoxing
         MethodInfo target = Targets.Single(m => m.Module == original.Module && m.MetadataToken == original.MetadataToken);
         string pin = Pins.Single(p => p.Name == target.GetParameters()[1].ParameterType.FullName).Sha256;
         List<CodeInstruction> code = Patcher.RequireIl(instructions, pin, "D3D11BufferConstant.Update(" + target.GetParameters()[1].ParameterType.Name + ")");
-        MethodInfo dirty = AccessTools.Method(ConstantType, "IsDataDirty");
+        MethodInfo dirty = IsDataDirtyDefinition;
         // Pin the open body's original metadata tokens before closing it: ldobj/box/constrained T must not silently
         // become concrete int operations, which would have the same imported listing after substitution with int.
         RequireRawDirtyIl(dirty.GetMethodBody()?.GetILAsByteArray()
@@ -108,7 +130,7 @@ internal static class ShaderConstantBoxing
         {
             throw new InvalidOperationException("D3D11BufferConstant.IsDataDirty open IL changed (sha256 " + hash + ")");
         }
-        MethodInfo definition = AccessTools.Method(ConstantType, "IsDataDirty");
+        MethodInfo definition = IsDataDirtyDefinition;
         Type parameter = definition.GetGenericArguments().Single();
         // The same TypeSpec token could be repurposed in a new module without changing the body bytes.
         foreach (int operand in new[] { 21, 26, 32 })

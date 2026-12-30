@@ -15,9 +15,11 @@
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
     <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
     <GenerateDependencyFile>false</GenerateDependencyFile>
-    <GameBin>D:\Steam\steamapps\common\Cosmoteer\Bin</GameBin>
+    <GameBin Condition="'$(GameBin)' == '' And '$(COSMOTEER_GAME_BIN)' != ''">$(COSMOTEER_GAME_BIN)</GameBin>
+    <GameBin Condition="'$(GameBin)' == ''">D:\Steam\steamapps\common\Cosmoteer\Bin</GameBin>
     <!-- Yet Another Mod Loader (workshop 3577650065): ships the only 0Harmony.dll the loader accepts. -->
-    <ModLoaderDir>D:\Steam\steamapps\workshop\content\799600\3577650065</ModLoaderDir>
+    <ModLoaderDir Condition="'$(ModLoaderDir)' == '' And '$(COSMOTEER_MODLOADER_DIR)' != ''">$(COSMOTEER_MODLOADER_DIR)</ModLoaderDir>
+    <ModLoaderDir Condition="'$(ModLoaderDir)' == ''">D:\Steam\steamapps\workshop\content\799600\3577650065</ModLoaderDir>
     <!-- tests\ is its own project; keep its sources and build output out of the mod. -->
     <DefaultItemExcludes>$(DefaultItemExcludes);tests\**</DefaultItemExcludes>
   </PropertyGroup>

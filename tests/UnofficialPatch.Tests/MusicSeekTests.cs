@@ -10,7 +10,7 @@ namespace UnofficialPatch.Tests;
 
 public class MusicSeekTests
 {
-    private const string Music = GameAssemblies.GameBin + @"\..\Data\music\Cluster_4.1_Battle_Layer.music";
+    private static readonly string Music = GameAssemblies.GameBin + @"\..\Data\music\Cluster_4.1_Battle_Layer.music";
 
     /// <summary>One MusicFileTrack-style stream operation: Advance (floats, clamped to Length), Seek (block), Reset, Read (floats).</summary>
     public enum Op { Advance, Seek, Reset, Read, ReadArray }

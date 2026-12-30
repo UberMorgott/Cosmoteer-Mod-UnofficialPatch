@@ -6,46 +6,40 @@ Unofficial Patch accélère Cosmoteer et corrige des bugs en solo et en multijou
 [b]Nécessite [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3577650065]Yet Another Mod Loader[/url].[/b] En multijoueur, tout le monde doit avoir la même version.
 
 [h2]Performances[/h2]
-Mod complet contre vanilla, bataille de 40 vaisseaux, moyenne sur 60 s (mesures préliminaires d'avant 0.3.0 ; 0.3.0–0.4.0 ajoutent les optimisations ci-dessous) : vitesse normale 18,4 → 28,9 FPS ; en x8 7,6 → 21,2 FPS, p99 d'image 276 → 133 ms. Les FPS isolés ci-dessous sont des approximations d'avant 0.3.0.
+Bataille de 40 vaisseaux, moyenne 60 s (mesures préliminaires d'avant 0.3.0 ; 0.3.0–0.5.0 ajoutent les optimisations ci-dessous) : 1x 18,4 → 28,9 FPS ; x8 7,6 → 21,2 FPS, p99 276 → 133 ms. Les FPS isolés ci-dessous sont d'avant 0.3.0.
 [list]
-[*][b]Grands secteurs, épaves, astéroïdes et butin (0.4.0) :[/b] cartes révélées en O(1) ; indicateurs minicarte en O(M) et distances en cache ; épaves/astéroïdes inactifs sautent les ticks d'état et callbacks d'armes vides ; scan radar du butin et cache d'état des patchs par image sans allocations.
-[*][b]Interrupteurs de plan :[/b] revérifiés à chaque image même sans changement, désormais uniquement après modification. Vue proche 152 → 552 FPS, éloignée 31,6 → 44,3 FPS, éloignée x8 21,2 → 23,9 FPS.
-[*][b]Vitesse rapide en solo (x2-x8) :[/b] quand le PC ne suivait pas, le jeu entassait jusqu'à 8 pas par image et se figeait presque. Chaque image n'exécute désormais que ce qui tient : plus lent que choisi, mais fluide. Multijoueur intact. En x8 : 7,7 → 17,6 FPS, p99 d'image 363 → 148 ms.
-[*][b]Affichage des vaisseaux, équipages et indicateurs :[/b] un sprite modifié renvoyait toute la couche au GPU (~7 ms/image avec 40 vaisseaux ; vue éloignée 44,8 → 65,0 FPS, x8 23,3 → 26,7 FPS). Seules les plages modifiées sont désormais envoyées pour les pièces, équipages statiques et indicateurs.
-[*][b]Cache d'état Direct3D 11 :[/b] le rendu reliait sans cesse des shaders, tampons, textures et samplers inchangés. Les liaisons redondantes sont ignorées et les mises à jour groupées, à rendu identique.
-[*][b]Couleurs de sprites en place :[/b] les changements de couleur seuls (lueurs, voyants, flashs de dégâts) mettent à jour uniquement les quatre couleurs de sommets en place, à l'identique.
-[*][b]Regroupement des lueurs thermiques :[/b] lors du lissage de rendu, les radiateurs regroupent les notifications de lueurs thermiques en un seul passage par sous-réseau (diffusion O(R*P) → O(P), avec vérifications de référence en cache par radiateur), bit à bit exact et sans perte visuelle.
-[*][b]Abonnements couleur persistants :[/b] les sprites pilotés par couleur restent abonnés lors des images calmes au lieu de se désabonner et réabonner, éliminant les allocations de tableaux de délégués sans perte visuelle.
-[*][b]Passes inutiles de décalques de toit :[/b] les étapes sans textures de toit (sols, tourelles, petits décors) sautent l'effacement et le redessin de la cible toit ; toits, murs, astéroïdes et shaders moddés gardent la passe d'origine.
-[*][b]Threads d'aide inactifs :[/b] ils occupaient le processeur en attendant du travail ; ils dorment désormais jusqu'à l'arrivée d'une tâche, accélérant le jeu de quelques pour cent.
-[*][b]Valeurs des effets de chaleur :[/b] les effets stables des radiateurs et échangeurs reposent désormais jusqu'au prochain changement. Vue proche 441 → 542 FPS, p99 d'image 15,0 → 6,7 ms.
-[*][b]Collisions et broadphase physique :[/b] les ~4 900 contacts sont vérifiés sur tous les cœurs et seuls ~300 contacts modifiés sont revérifiés ; le retrait et déplacement des corps utilisent un débuffering O(1) sans parcours linéaire ni doublons. Résultats identiques.
-[*][b]Contour du vaisseau :[/b] conservé si la pièce détruite ne peut pas le modifier, avec moins de travail en double lors du recalcul.
-[*][b]Démarrage et arrêt des effets :[/b] sons, effets, rayons et équipage utilisent une recherche bien plus rapide.
-[*][b]Rayons :[/b] ignorent les centaines de pièces de leur propre vaisseau impossibles à toucher. Impacts et dégâts inchangés.
-[*][b]Mise à jour de construction :[/b] sautée après destruction si la file est vide (~1 ms/pas avec 40 vaisseaux).
-[*][b]Décalques des vaisseaux brisés :[/b] table directe au lieu d'une recherche lettre par lettre (~0,5 ms/pas).
-[*][b]Moins de saccades :[/b] de nombreux chemins chauds (requêtes de sous-réseaux, visée et rayons secondaires, scissions et contiguïté de vaisseaux, mises à jour hors simulation, fuites de collections en pool, interrupteurs, carte galactique, pistes musicales coupées, propulseurs, minicarte, nébuleuses, états, sons, affichage) réutilisent la mémoire et rendent les pools, réduisant les pauses mémoire. La musique reste identique.
+[*][b]Grands plans & pathfinding d'équipage (0.5.0) :[/b] index spatiaux O(1) à l'application de plans, copie de portes en O(D) (au lieu de O(D²)) et collections BFS mises en pool pour le pathfinding (ordre bit à bit identique).
+[*][b]Grands secteurs, épaves, astéroïdes et butin (0.4.0) :[/b] cartes révélées en O(1) ; minicarte en O(M) et distances en cache ; épaves/astéroïdes inactifs sautent les ticks d'état et callbacks d'armes vides ; scan du butin et cache des patchs sans allocations.
+[*][b]Interrupteurs de plan :[/b] revérifiés uniquement après modification. Proche 152 → 552, éloignée 31,6 → 44,3, éloignée x8 21,2 → 23,9 FPS.
+[*][b]Vitesse rapide solo (x2-x8) :[/b] n'exécute que les pas qui tiennent dans l'image au lieu d'en entasser 8 : fluide sans gel. Multijoueur intact. x8 : 7,7 → 17,6 FPS, p99 363 → 148 ms.
+[*][b]Affichage vaisseaux, équipages et indicateurs :[/b] seules les plages modifiées sont envoyées au GPU (~7 ms/image à 40 vaisseaux ; éloignée 44,8 → 65,0, x8 23,3 → 26,7 FPS).
+[*][b]Cache Direct3D 11 & couleurs en place :[/b] ignore les liaisons GPU redondantes ; les changements de couleur seuls mettent à jour les 4 sommets sur place, à l'identique.
+[*][b]Lueurs thermiques & abonnements couleur :[/b] les radiateurs regroupent les notifications par sous-réseau (O(R*P) → O(P)) ; les sprites couleur restent abonnés sur les images calmes sans perte visuelle.
+[*][b]Décalques de toit :[/b] les étapes sans toit (sols, tourelles, petits décors) sautent la passe toit ; toits, murs, astéroïdes et shaders moddés intacts.
+[*][b]Threads inactifs & effets de chaleur :[/b] les threads d'aide dorment au repos (+quelques %) ; les effets stables reposent jusqu'au changement (proche 441 → 542 FPS, p99 15,0 → 6,7 ms).
+[*][b]Collisions et broadphase :[/b] ~4 900 contacts sur tous les cœurs, ~300 revérifiés ; débuffering O(1) sans doublons. Résultats identiques.
+[*][b]Contour, effets, rayons, construction & décalques :[/b] contour conservé si inchangé ; recherche rapide d'effets/équipage ; rayons ignorent leur vaisseau ; construction sautée si file vide (~1 ms/pas) ; table de décalques (~0,5 ms/pas).
+[*][b]Moins de saccades :[/b] chemins chauds (sous-réseaux, visée, rayons secondaires, scissions, contiguïté, hors simulation, fuites de pools, interrupteurs, carte galactique, musique coupée, propulseurs, minicarte, nébuleuses, états, sons, affichage) réutilisent la mémoire et rendent les pools.
 [/list]
 
 [h2]Corrections de bugs[/h2]
 [list]
-[*][b]Désynchronisations multijoueur :[/b] argent, missions de livraison et équipage sur la tâche d'un autre vaisseau sont appliqués un par un dans un ordre fixe.
-[*][b]Mélange RGB Max :[/b] prenait le minimum au lieu du maximum et cassait les couleurs. Corrigé.
-[*][b]Fuites de requêtes physiques :[/b] les tests de point et rayons laissaient des données locales au thread et des callbacks en mémoire ; désormais nettoyés.
-[*][b]Bouton d'actualités du menu :[/b] pouvait disparaître au retour à l'écran titre ou au changement d'arrière-plan si les actualités étaient déjà chargées. Corrigé.
-[*][b]Ancres d'effets en pool :[/b] réutilisent leur référence faible existante au lieu d'en recréer une à chaque fois.
-[*]Le journal du mod écrit un résumé réseau toutes les 10 s (blocages, ping) pour diagnostiquer le lag.
+[*][b]Overclocks lors de « Tout réparer » (0.5.0) :[/b] les ajouts purement de réparation conservent les overclocks (suppressions/remplacements restent non-réparations).
+[*][b]Fuites à la sortie d'un monde (0.5.0) :[/b] libère la texture VRAM de l'overlay FTL et nettoie les références de portes clignotantes obsolètes.
+[*][b]Compatibilité mods C# (0.5.0) :[/b] retrait par module au démarrage si un autre mod Harmony charge avant (plus gardes d'exécution D3D11/Toit/Plans/Lissage/Exploration) ; en multijoueur, même ensemble effectif de mods requis.
+[*][b]Désynchronisations multijoueur :[/b] argent, missions de livraison et équipage sur un autre vaisseau appliqués dans un ordre fixe.
+[*][b]RGB Max, fuites physiques, actualités & ancres :[/b] mélange RGB Max corrigé ; requêtes physiques nettoyées ; bouton d'actualités du menu corrigé ; ancres en pool réutilisent leur référence faible.
+[*]Résumé réseau toutes les 10 s dans le journal (blocages, ping) pour diagnostiquer le lag.
 [/list]
 
 [h2]Système de test[/h2]
 [list]
-[*]CPU : AMD Ryzen 7 9800X3D, 8 cœurs / 16 threads, 4,7 GHz base, jusqu'à 5,2 GHz boost
+[*]CPU : AMD Ryzen 7 9800X3D, 8 cœurs / 16 threads, 4,7–5,2 GHz
 [*]RAM : 64 Go DDR5 (2 × 32 Go ADATA AX5U6000C3032G), 4800 MT/s
 [*]GPU : NVIDIA GeForce RTX 5070 Ti, 16 Go VRAM, pilote 617.14
-[*]Stockage : Fanxiang S880 4 To, M.2 NVMe PCIe 4.0 x4 (7300 Mo/s lecture / 6800 Mo/s écriture)
+[*]Stockage : Fanxiang S880 4 To, M.2 NVMe PCIe 4.0 x4 (7300 / 6800 Mo/s)
 [*]OS : Windows 11 IoT Enterprise LTSC 2024 (24H2), build 26100.8037
-[*]Cosmoteer 0.30.5 (build Steam 26230688), Unofficial Patch 0.4.0 (mesures préliminaires d'avant 0.3.0)
+[*]Cosmoteer 0.30.5 (Steam 26230688), Unofficial Patch 0.5.0 (mesures d'avant 0.3.0)
 [/list]
 Toutes les mesures et tout le développement ont été faits sur ce PC.
 

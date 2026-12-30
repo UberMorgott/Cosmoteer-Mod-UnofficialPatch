@@ -12,7 +12,9 @@ namespace UnofficialPatch.Tests;
 
 public sealed class KnownLoaderPatchesTests
 {
-    private const string LoaderPath = @"D:\Steam\steamapps\workshop\content\799600\3577650065\ModLoader.dll";
+    private static readonly string LoaderPath = Path.Combine(
+        Environment.GetEnvironmentVariable("COSMOTEER_MODLOADER_DIR") ?? @"D:\Steam\steamapps\workshop\content\799600\3577650065",
+        "ModLoader.dll");
     private static Assembly Loader() => AssemblyLoadContext.Default.LoadFromAssemblyPath(LoaderPath);
 
     [Fact]

@@ -180,6 +180,7 @@ internal static class D3D11StateCache
     [
         .. PinnedNativeMethods(),
         .. ShaderConstantBoxing.Targets,
+        .. ShaderConstantBoxing.Dependencies(),
     ];
 
     internal static (MethodBase Target, Type Patch)[] Patches => Requested ? AllPatches : [];

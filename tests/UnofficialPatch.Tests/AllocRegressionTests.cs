@@ -54,7 +54,7 @@ public class AllocRegressionTests
         }
         finally
         {
-            new Harmony(Patcher.HarmonyId).UnpatchAll(Patcher.HarmonyId);
+            Patcher.RollBack(() => new Harmony(Patcher.HarmonyId).UnpatchAll(Patcher.HarmonyId));
         }
     }
 

@@ -6,9 +6,11 @@
     <LangVersion>12.0</LangVersion>
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <GameBin>D:\Steam\steamapps\common\Cosmoteer\Bin</GameBin>
+    <GameBin Condition="'$(GameBin)' == '' And '$(COSMOTEER_GAME_BIN)' != ''">$(COSMOTEER_GAME_BIN)</GameBin>
+    <GameBin Condition="'$(GameBin)' == ''">D:\Steam\steamapps\common\Cosmoteer\Bin</GameBin>
     <IsPackable>false</IsPackable>
-    <ModLoaderDir>D:\Steam\steamapps\workshop\content\799600\3577650065</ModLoaderDir>
+    <ModLoaderDir Condition="'$(ModLoaderDir)' == '' And '$(COSMOTEER_MODLOADER_DIR)' != ''">$(COSMOTEER_MODLOADER_DIR)</ModLoaderDir>
+    <ModLoaderDir Condition="'$(ModLoaderDir)' == ''">D:\Steam\steamapps\workshop\content\799600\3577650065</ModLoaderDir>
   </PropertyGroup>
 
   <ItemGroup>

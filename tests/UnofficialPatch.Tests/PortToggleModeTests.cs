@@ -22,7 +22,7 @@ namespace UnofficialPatch.Tests;
 /// <summary>Game assemblies are not copied (the mod compiles against stripped copies); load the real ones from the install.</summary>
 internal static class GameAssemblies
 {
-    public const string GameBin = @"D:\Steam\steamapps\common\Cosmoteer\Bin";
+    public static readonly string GameBin = Environment.GetEnvironmentVariable("COSMOTEER_GAME_BIN") ?? @"D:\Steam\steamapps\common\Cosmoteer\Bin";
 
     [ModuleInitializer]
     internal static void Init()
@@ -110,7 +110,7 @@ public class PortToggleModeTests
         }
         finally
         {
-            new Harmony(Patcher.HarmonyId).UnpatchAll(Patcher.HarmonyId);
+            Patcher.RollBack(() => new Harmony(Patcher.HarmonyId).UnpatchAll(Patcher.HarmonyId));
         }
     }
 
